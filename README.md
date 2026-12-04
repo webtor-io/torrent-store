@@ -125,6 +125,31 @@ kubectl -n webtor exec -it deploy/torrent-store -- env GOMEMLIMIT=256MiB /server
   hold the lists, and so does any S3 backup or replica. The rewrite does not
   touch them.
 
+## Links
+
+A link is a media file behind an address. Its record is `link/<ID>` (the
+canonical descriptor JSON) in every tier, and S3 also holds a marker
+`link-src/<sk>/<ID>` per version of an address (`sk` is the source key). Three
+operator commands read and clear them, past every ban gate, and never print the
+address, only its host and site:
+
+```
+kubectl -n webtor exec deploy/torrent-store -- /server link info --id <ID>
+kubectl -n webtor exec deploy/torrent-store -- /server link keys --url <address>   # or --sk <sk>
+kubectl -n webtor exec deploy/torrent-store -- /server link rm --id <ID>
+```
+
+- `info` prints `fp` and `fph`. `fph` is the ban key of automated channels (the
+  content bound to its site); the bare `fp` is for the operator in a moderation
+  session only.
+- `rm` deletes the record from S3 and Redis. The marker stays, so the ID remains
+  a version of its `sk`. Badger copies on the pods expire 1h after their last
+  Touch; `rm` does not reach them.
+- A complaint about an address arrives as a mail without a ban, with the line
+  `Source key: <sk>`: run `link keys --sk <sk>`, then `link info --id <ID>` for
+  each version, and decide: a ban by ID with `fph`, or
+  `abuse-store-client push --hash <sk> --extra-hash <ID>…`.
+
 ## Client usage
 
 It is connecting to local server instance localhost:50051. It sends no
