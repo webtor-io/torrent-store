@@ -108,11 +108,18 @@ func Verify(id string, d *Descriptor) error {
 	return nil
 }
 
-// nameOK: 1–255 bytes of UTF-8, no path separators or control characters,
-// ends with "."+ext and has something before it.
+// nameOK: 1–255 bytes of UTF-8, no path separators, control characters,
+// format characters (Cf: bidi overrides such as U+202E, which make
+// "a<U+202E>exe.mp4" display as "a4pm.exe"; zero-width U+200B) or line and
+// paragraph separators (Zl, Zp);
+// ends with "."+ext and has something before it. The name source (m2t
+// mediaName) strips these before the descriptor is built, so an honest file
+// never hits this refusal.
 func nameOK(name, ext string) bool {
 	suffix := "." + ext
-	return len(name) <= 255 && utf8.ValidString(name) &&
-		!strings.ContainsFunc(name, func(r rune) bool { return r == '/' || r == '\\' || unicode.IsControl(r) }) &&
+	bad := func(r rune) bool {
+		return r == '/' || r == '\\' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	}
+	return len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsFunc(name, bad) &&
 		strings.HasSuffix(name, suffix) && len(name) > len(suffix)
 }
