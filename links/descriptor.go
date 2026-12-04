@@ -75,6 +75,11 @@ func (d *Descriptor) Host() string {
 	return u.Hostname()
 }
 
+// HostFP is the fph of the descriptor: its fp bound to the site of its source.
+func (d *Descriptor) HostFP() string {
+	return HostFP(d.FP, Site(d.Host()))
+}
+
 // Secure reports whether the source is fetched over https.
 func (d *Descriptor) Secure() bool {
 	return strings.HasPrefix(d.Src, "https://")

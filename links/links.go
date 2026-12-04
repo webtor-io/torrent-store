@@ -187,6 +187,14 @@ func Site(host string) string {
 	return h
 }
 
+// HostFP is fph, the content fingerprint fp (64 hex) bound to site (Site of the
+// source host): a ban of it closes that content on every address of the site
+// and on no other site.
+func HostFP(fp, site string) string {
+	h := sha256.Sum256([]byte("wlfp-host\x00" + fp + site))
+	return hex.EncodeToString(h[:])
+}
+
 // Strong reports whether etag is a strong validator.
 func Strong(etag string) bool {
 	return etag != "" && !strings.HasPrefix(etag, "W/")

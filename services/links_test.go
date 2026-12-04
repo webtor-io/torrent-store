@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -279,6 +280,98 @@ func TestPushLinkPastVersionsCapped(t *testing.T) {
 	}
 }
 
+func hexDecode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A ban of fph closes the content on every address of its site and on no
+// other site: the fp arm stays clean throughout, only sk+fph answers.
+func TestHostFPBansSameHostOnly(t *testing.T) {
+	srv, _, _, a := linkServer(t)
+	versions := map[string]string{
+		"A": "https://files.example.org/v.mp4?a=1",
+		"B": "https://files.example.org/v.mp4?a=2",
+		"C": "https://cdn.files.example.org/v.mp4",
+		"D": "https://files.example.net/v.mp4",
+	}
+	ids := map[string]string{}
+	for _, n := range []string{"A", "B", "C", "D"} {
+		id, raw, _ := direct(t, versions[n], etag1, fpF)
+		ids[n] = id
+		mustPushLink(t, srv, raw)
+	}
+	a.byDigest[links.HostFP(fpF, "example.org")] = true
+	for _, n := range []string{"B", "C"} {
+		t.Run(n+" same site", func(t *testing.T) {
+			_, err := pullLink(srv, ids[n])
+			wantRefusal(t, err, codes.PermissionDenied, "")
+		})
+	}
+	t.Run("D other site", func(t *testing.T) {
+		if _, err := pullLink(srv, ids["D"]); err != nil {
+			t.Fatalf("PullLink: %v; want OK", err)
+		}
+	})
+	t.Run("E insert", func(t *testing.T) {
+		_, raw, _ := direct(t, "https://files.example.org/v.mp4?a=3", etag1, fpF)
+		_, err := pushLink(srv, raw)
+		wantRefusal(t, err, codes.PermissionDenied, "")
+	})
+}
+
+// RF 4: both digests reach abuse-store as 32 raw bytes, never 64 hex
+// characters, which abuse-store would not compare.
+func TestLinkChecksSendRawDigests(t *testing.T) {
+	srv, _, _, a := linkServer(t)
+	id, raw, d := direct(t, srcA, etag1, fpF)
+	mustPushLink(t, srv, raw)
+	a.links = nil
+	if _, err := pullLink(srv, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []linkQuery{
+		{id, hexDecode(t, fpF)},
+		{d.SK, hexDecode(t, links.HostFP(fpF, "example.org"))},
+	} {
+		if !slices.ContainsFunc(a.links, func(q linkQuery) bool { return q.h == w.h && bytes.Equal(q.fp, w.fp) }) {
+			t.Errorf("no check {%s, %x} among %v", w.h, w.fp, a.links)
+		}
+	}
+	for _, q := range a.links {
+		if len(q.fp) != 0 && len(q.fp) != 32 {
+			t.Errorf("check {%s, %x}: %d bytes, want 32", q.h, q.fp, len(q.fp))
+		}
+	}
+}
+
+// RF 5, over the real Abuse: the clean verdict of Check{sk, fph of A} is not
+// served to version B of the same address, whose fph is banned.
+func TestLinkVerdictKeyedByBothArms(t *testing.T) {
+	srv, _, _, _ := linkServer(t)
+	idA, rawA, _ := direct(t, srcA, etag1, fpF)
+	idB, rawB, _ := direct(t, srcA, etag2, fpG)
+	// Stored behind the scripted oracle, so the real one has cached nothing.
+	mustPushLink(t, srv, rawA)
+	mustPushLink(t, srv, rawB)
+	f := &fakeAbuseStore{banned: map[string]bool{}}
+	srv.a = abuseOver(f, linkVerdictExpire)
+
+	if _, err := pullLink(srv, idA); err != nil {
+		t.Fatalf("PullLink A: %v", err)
+	}
+	f.ban(links.HostFP(fpG, "example.org"))
+	_, err := pullLink(srv, idB)
+	wantRefusal(t, err, codes.PermissionDenied, "")
+	if f.bad != 0 {
+		t.Fatalf("%d digests abuse-store would ignore", f.bad)
+	}
+}
+
 func TestLookupLinks(t *testing.T) {
 	srv, _, obj, _ := linkServer(t)
 	id1, raw1, d := direct(t, srcA, etag1, fpF)
@@ -490,12 +583,15 @@ func TestFilesOfLink(t *testing.T) {
 		Name:    "b.mp4",
 		Files:   []*pb.FileInfo{{Path: []string{"b.mp4"}, Length: 734003200}},
 		Private: proto.Bool(false),
-		Link:    &pb.LinkInfo{Kind: "direct", Host: "files.example.org", Fp: fpF, Secure: true, Strong: true},
+		Link:    &pb.LinkInfo{Kind: "direct", Host: "files.example.org", Fp: fpF, Fph: links.HostFP(fpF, "example.org"), Secure: true, Strong: true},
 	}
 	for _, h := range []string{id, strings.ToUpper(id)} {
 		r, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: h})
 		if err != nil || !proto.Equal(r, want) {
 			t.Fatalf("Files(%s): %v, %v; want %v", h, r, err, want)
+		}
+		if r.GetLink().GetFph() == r.GetLink().GetFp() {
+			t.Fatalf("Files(%s): fph is fp", h)
 		}
 	}
 

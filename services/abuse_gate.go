@@ -51,10 +51,11 @@ import (
 // unanswered check.
 //
 //	RPC on a link id  arms                         why
-//	PushLink          id, fp, sk, past versions    refuse at ingest; a new version
-//	                  of sk, stoplist, host        of a banned address stays closed
+//	PushLink          id, fp, sk, fph, past        refuse at ingest; a new version
+//	                  versions of sk, stoplist,    of a banned address stays closed
+//	                  host
 //	PullLink, Files   id (before the read), fp,    the reads that serve a link;
-//	                  sk, stoplist, host           Files is its one-file manifest
+//	                  sk, fph, stoplist, host      Files is its one-file manifest
 //	Touch             no                           refreshes storage TTL, as for a
 //	                                               torrent; serving is gated by
 //	                                               the reads
@@ -62,7 +63,7 @@ import (
 //	Fingerprint                                    seeder reads PermissionDenied
 //	                                               and does not go to Vault
 //
-// (fph joins fp in the link rows with HostFP.)
+// id and fp go in one Check, sk and fph in another (Abuse.Link).
 //
 // Covered by TestAbuseGateMatrix — an RPC dropping out of its row turns a
 // test red, not an audit finding.

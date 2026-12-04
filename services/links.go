@@ -229,7 +229,7 @@ func (s *Server) filesOfLink(ctx context.Context, id string) (*pb.FilesReply, er
 		Name:    d.Name,
 		Files:   []*pb.FileInfo{{Path: []string{d.Name}, Length: d.Size}},
 		Private: proto.Bool(false),
-		Link:    &pb.LinkInfo{Kind: d.K, Host: d.Host(), Fp: d.FP, Secure: d.Secure(), Strong: links.Strong(d.ETag)},
+		Link:    &pb.LinkInfo{Kind: d.K, Host: d.Host(), Fp: d.FP, Fph: d.HostFP(), Secure: d.Secure(), Strong: links.Strong(d.ETag)},
 	}, nil
 }
 
@@ -290,9 +290,9 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 }
 
 // gateLink runs the gates on a verified descriptor of id, every one hard:
-// bans of id with fp and of sk; with past, of up to maxLinkVersions past
-// versions of sk (a new version of a banned address stays closed); then the
-// stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
+// bans of id with fp and of sk with fph; with past, of up to maxLinkVersions
+// past versions of sk (a new version of a banned address stays closed); then
+// the stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
 // counted, none when the versions could not be listed.
 func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
 	outcome := linkAllowed
@@ -301,12 +301,14 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 			linkGateTotal.WithLabelValues(outcome).Inc()
 		}
 	}()
-	// Verify checked fp is 64 hex; abuse-store compares raw bytes only.
+	// Verify checked fp is 64 hex, and fph is a sha256 hex; abuse-store
+	// compares raw bytes only.
 	fp, _ := hex.DecodeString(d.FP)
+	fph, _ := hex.DecodeString(d.HostFP())
 	if outcome, err = s.askLink(ctx, id, fp, id, hLog); err != nil {
 		return err
 	}
-	if outcome, err = s.askLink(ctx, d.SK, nil, id, hLog); err != nil {
+	if outcome, err = s.askLink(ctx, d.SK, fph, id, hLog); err != nil {
 		return err
 	}
 	if past && s.a != nil && s.lobj != nil {

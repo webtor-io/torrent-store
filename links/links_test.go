@@ -63,6 +63,19 @@ func TestKeysVector(t *testing.T) {
 	}
 }
 
+func TestHostFP(t *testing.T) {
+	const want = "2ad5da85401e566703921916238c70cdb596565bb1bdd246a018ea1a6265fd7c" // sha256("wlfp-host\0" ‖ fpABC ‖ "example.org")
+	if got := HostFP(fpABC, "example.org"); got != want {
+		t.Errorf("HostFP = %s, want %s", got, want)
+	}
+	if got := descA().HostFP(); got != want {
+		t.Errorf("descA().HostFP() = %s, want %s", got, want)
+	}
+	if HostFP(fpABC, "example.net") == want {
+		t.Error("another site gives the same fph")
+	}
+}
+
 // normalizeCases: input → output; an empty output means the input is already
 // normal and comes back as is.
 var normalizeCases = []struct{ name, in, want string }{
