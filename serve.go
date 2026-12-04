@@ -105,6 +105,9 @@ func serve(c *cli.Context) (err error) {
 	// Setting Store
 	store := s.NewStore(append([]s.StoreProvider{badger}, shared...))
 
+	// Setting Link Store — the same tiers under link/<id>, its own maps
+	linkStore := s.NewStoreOf("link", append([]s.StoreProvider{badger}, shared...))
+
 	// Setting Abuse Client
 	aCl := s.NewAbuseClient(c)
 
@@ -114,6 +117,7 @@ func serve(c *cli.Context) (err error) {
 	// Setting Server
 	server := s.NewServer(store, abuse, stoplist, s.ParseDefaultTrackers(c))
 	server.SetPrivate(records)
+	server.SetLinks(linkStore, rawS3(shared))
 
 	// Setting GRPC Server
 	grpcServer := s.NewGRPCServer(c, server)

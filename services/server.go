@@ -65,6 +65,8 @@ type Server struct {
 	// ponytail: per pod, a repeat landing on another pod resolves once more.
 	refused *lazymap.LazyMap[bool]
 	p       *PrivateRecords // nil until SetPrivate: private records unavailable
+	ls      *Store          // nil until SetLinks: link RPCs answer Unavailable
+	lobj    RecordObjects   // raw S3 for link-src markers; nil without S3
 }
 
 func NewServer(s *Store, a *Abuse, sl *Stoplist, defaultTrackers []string) *Server {

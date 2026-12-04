@@ -1,0 +1,256 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"slices"
+	"strings"
+
+	"github.com/pkg/errors"
+	log "github.com/sirupsen/logrus"
+	"github.com/webtor-io/torrent-store/links"
+	pb "github.com/webtor-io/torrent-store/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Links: an immutable descriptor (links.Descriptor) under a link id, in every
+// tier as link/<id>, and an empty marker link-src/<sk>/<id> in raw S3 per
+// version of an address. The address never reaches a log line or a status
+// text: it may carry a secret, so only id, sk, method and outcome do.
+
+// maxLinkVersions is how many past versions of sk PushLink asks abuse-store
+// about. A ban of sk itself closes every version without them.
+const maxLinkVersions = 20
+
+const msgLinksOff = "links are not set up on this server"
+
+// LinkKey is the tier key of a link descriptor. The "/" keeps it apart from
+// the bare infohash keys and out of S3.ListRoot.
+func LinkKey(id string) string { return "link/" + id }
+
+func linkSrcPrefix(sk string) string { return "link-src/" + sk + "/" }
+
+// LinkVersions lists the link ids marked under sk, in key order; a key that
+// is not a link id is skipped.
+func LinkVersions(ctx context.Context, obj RecordObjects, sk string) ([]string, error) {
+	prefix := linkSrcPrefix(sk)
+	keys, err := obj.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, k := range keys {
+		if id := strings.TrimPrefix(k, prefix); links.Is(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// SetLinks gives the server its link store and raw S3 (nil without S3) and
+// logs a line per dependency that shapes links. The abuse oracle is read
+// here, so it is set before.
+func (s *Server) SetLinks(ls *Store, obj RecordObjects) {
+	s.ls, s.lobj = ls, obj
+	if s.a == nil {
+		log.Info("link bans: off, abuse-store is not configured")
+	} else {
+		log.Info("link bans: on")
+	}
+	if obj == nil {
+		log.Info("links: descriptors live in Badger for an hour, S3 is not configured")
+	}
+}
+
+// PushLink stores a descriptor under its id once the gates pass. The first
+// record of an id is the last: other bytes under a stored id are AlreadyExists.
+func (s *Server) PushLink(ctx context.Context, in *pb.PushLinkRequest) (*pb.PushLinkReply, error) {
+	if s.ls == nil {
+		return nil, status.Error(codes.Unavailable, msgLinksOff)
+	}
+	b := in.GetDescriptor_()
+	d, err := links.Parse(b)
+	if err == nil {
+		err = links.Verify(d.ID(), d)
+	}
+	if err != nil {
+		linkGateTotal.WithLabelValues(linkInvalid).Inc()
+		log.WithField("method", "push_link").WithField("source", in.GetSource()).WithError(err).Warn("invalid link descriptor")
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	id := d.ID()
+	hLog := log.WithField("id", id).WithField("method", "push_link").WithField("source", in.GetSource())
+	hLog.Info("push link request")
+	if err = s.gateLink(ctx, d, id, true, hLog); err != nil {
+		return nil, err
+	}
+	// The last tier: written first and shared by every pod.
+	stored, err := s.ls.pullDurable(ctx, LinkKey(id))
+	outcome := "existing"
+	switch {
+	case err == nil && !bytes.Equal(stored, b):
+		hLog.Info("another descriptor is stored under the id")
+		return nil, status.Errorf(codes.AlreadyExists, "another descriptor is stored id=%s", id)
+	case err == nil:
+	case errors.Is(err, ErrNotFound):
+		outcome = "created"
+	default:
+		hLog.WithError(err).Warn("failed to read link")
+		return nil, status.Errorf(codes.Unavailable, "failed to read link id=%s", id)
+	}
+	// The marker goes first and again on a repeat: a marker without a record
+	// costs a ban lookup, a record without one is a version no later PushLink
+	// of its address checks.
+	if s.lobj != nil {
+		if err = s.lobj.PutObject(ctx, linkSrcPrefix(d.SK)+id, nil); err != nil {
+			hLog.WithError(err).Warn("failed to mark link version")
+			return nil, status.Errorf(codes.Unavailable, "failed to mark link version id=%s", id)
+		}
+	}
+	if outcome == "created" {
+		// push, not Push: pushm would answer a repeat from its 5-minute cache.
+		if _, err = s.ls.push(ctx, LinkKey(id), b); err != nil {
+			hLog.WithError(err).Warn("failed to push link")
+			return nil, status.Errorf(codes.Unavailable, "failed to push link id=%s", id)
+		}
+	}
+	hLog.WithField("outcome", outcome).Info("link pushed")
+	return &pb.PushLinkReply{Id: id, Outcome: outcome}, nil
+}
+
+// PullLink returns the descriptor of a link id after the gates.
+func (s *Server) PullLink(ctx context.Context, in *pb.PullLinkRequest) (*pb.PullLinkReply, error) {
+	id := in.GetId()
+	if !links.Is(id) {
+		linkGateTotal.WithLabelValues(linkInvalid).Inc()
+		return nil, status.Error(codes.InvalidArgument, "not a link id")
+	}
+	hLog := log.WithField("id", id).WithField("method", "pull_link")
+	hLog.Info("pull link request")
+	d, b, err := s.readLink(ctx, id, hLog)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.gateLink(ctx, d, id, false, hLog); err != nil {
+		return nil, err
+	}
+	hLog.Info("sending link")
+	return &pb.PullLinkReply{Descriptor_: b}, nil
+}
+
+// LookupLinks lists every version marked under a source key.
+func (s *Server) LookupLinks(ctx context.Context, in *pb.LookupLinksRequest) (*pb.LookupLinksReply, error) {
+	sk := in.GetSourceKey()
+	if !validID(sk) {
+		return nil, status.Error(codes.InvalidArgument, "source_key must be 40 hex digits in lower case")
+	}
+	hLog := log.WithField("sk", sk).WithField("method", "lookup_links")
+	hLog.Info("lookup links request")
+	if s.lobj == nil {
+		return nil, status.Error(codes.Unavailable, "link versions need S3 (USE_S3)")
+	}
+	ids, err := LinkVersions(ctx, s.lobj, sk)
+	if err != nil {
+		hLog.WithError(err).Warn("failed to list link versions")
+		return nil, status.Errorf(codes.Unavailable, "failed to list link versions sk=%s", sk)
+	}
+	hLog.WithField("ids", len(ids)).Info("sending link versions")
+	return &pb.LookupLinksReply{Ids: ids}, nil
+}
+
+// readLink reads the descriptor of a link id for PullLink and Files. The ban
+// of the id is asked before the read, as gateInfoHash is before a torrent's,
+// and the stored bytes are verified again, not trusted.
+func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*links.Descriptor, []byte, error) {
+	if s.ls == nil {
+		return nil, nil, status.Error(codes.Unavailable, msgLinksOff)
+	}
+	if o, err := s.askLink(ctx, id, nil, id, hLog); err != nil {
+		linkGateTotal.WithLabelValues(o).Inc()
+		return nil, nil, err
+	}
+	b, err := s.ls.Pull(ctx, LinkKey(id))
+	if errors.Is(err, ErrNotFound) {
+		hLog.Info("link not found")
+		return nil, nil, status.Errorf(codes.NotFound, "unable to find link id=%s", id)
+	}
+	if err != nil {
+		hLog.WithError(err).Warn("failed to pull link")
+		return nil, nil, status.Errorf(codes.Unavailable, "failed to pull link id=%s", id)
+	}
+	d, err := links.Parse(b)
+	if err == nil {
+		err = links.Verify(id, d)
+	}
+	if err != nil {
+		linkGateTotal.WithLabelValues(linkInvalid).Inc()
+		hLog.WithError(err).Error("stored link descriptor is invalid")
+		return nil, nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return d, b, nil
+}
+
+// gateLink runs the gates on a verified descriptor of id, every one hard:
+// bans of id with fp and of sk; with past, of up to maxLinkVersions past
+// versions of sk (a new version of a banned address stays closed); then the
+// stoplist on the name. One verdict is counted, none when the versions could
+// not be listed.
+func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
+	outcome := linkAllowed
+	defer func() {
+		if outcome != "" {
+			linkGateTotal.WithLabelValues(outcome).Inc()
+		}
+	}()
+	// Verify checked fp is 64 hex; abuse-store compares raw bytes only.
+	fp, _ := hex.DecodeString(d.FP)
+	if outcome, err = s.askLink(ctx, id, fp, id, hLog); err != nil {
+		return err
+	}
+	if outcome, err = s.askLink(ctx, d.SK, nil, id, hLog); err != nil {
+		return err
+	}
+	if past && s.a != nil && s.lobj != nil {
+		ids, lerr := LinkVersions(ctx, s.lobj, d.SK)
+		if lerr != nil {
+			outcome = ""
+			hLog.WithError(lerr).Warn("failed to list link versions")
+			return status.Errorf(codes.Unavailable, "failed to list link versions id=%s", id)
+		}
+		ids = slices.DeleteFunc(ids, func(p string) bool { return p == id })
+		for _, pid := range ids[:min(len(ids), maxLinkVersions)] {
+			if outcome, err = s.askLink(ctx, pid, nil, id, hLog); err != nil {
+				return err
+			}
+		}
+	}
+	if s.sl != nil {
+		if cr := s.sl.checkData([]string{d.Name}); cr.Found {
+			outcome = linkStoplist
+			hLog.WithField("rule", ruleLabel(cr)).Warn("link found in stoplist")
+			return status.Errorf(codes.PermissionDenied, "found in stoplist id=%s", id)
+		}
+	}
+	return nil
+}
+
+// askLink asks abuse-store about h and fp (raw; nil asks about h alone) for a
+// call on id and answers the outcome: allowed, banned, or error when the
+// lookup failed — a link is never served on an unanswered ban check.
+func (s *Server) askLink(ctx context.Context, h string, fp []byte, id string, hLog *log.Entry) (string, error) {
+	if s.a == nil {
+		return linkAllowed, nil
+	}
+	banned, err := s.a.Link(ctx, h, fp)
+	if err != nil {
+		hLog.WithError(err).Error("failed to check link abuse")
+		return linkError, errors.Wrapf(err, "failed to check abuse id=%s", id)
+	}
+	if banned {
+		hLog.WithField("key", h).Warn("link abused")
+		return linkBanned, status.Errorf(codes.PermissionDenied, "restricted by the rightholder id=%s", id)
+	}
+	return linkAllowed, nil
+}

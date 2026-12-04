@@ -51,6 +51,17 @@ const (
 	pushError     = outcomeError
 )
 
+// Link gate outcomes, one per PushLink, PullLink or Files call on a link id
+// that reached a verdict: a NotFound or Unavailable before one is not counted.
+const (
+	linkAllowed    = "allowed"
+	linkBanned     = "banned"      // abuse-store holds a ban on the id, fp, sk or a past version of sk
+	linkStoplist   = "stoplist"    // the name hit the stoplist
+	linkHostDenied = "host_denied" // LINK_DENY_HOSTS
+	linkInvalid    = "invalid"     // the descriptor or the id failed links.Parse, links.Verify or links.Is
+	linkError      = outcomeError  // abuse-store did not answer
+)
+
 var (
 	// grpcMetrics is the standard gRPC server instrumentation
 	// (grpc_server_started_total, grpc_server_handled_total{grpc_code},
@@ -105,6 +116,12 @@ var (
 		Help: "Push calls whose torrent parsed, dry_run aside, by private flag and outcome (stored, merged, kept, stripped, blind, refused, malformed, error).",
 	}, []string{"private", "outcome"})
 
+	// linkGateTotal counts the gate verdicts on link ids, see the link outcomes.
+	linkGateTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "torrent_store_link_gate_total",
+		Help: "Gate verdicts of PushLink, PullLink and Files on a link id, by outcome (allowed, banned, stoplist, host_denied, invalid, error).",
+	}, []string{"outcome"})
+
 	// privateAccessTotal counts Server.access: caller legacy (no Caller),
 	// internal or uid. A malformed uid or hash is refused before it and
 	// not counted.
@@ -125,6 +142,9 @@ func init() {
 	privateAccessTotal.WithLabelValues("legacy", "sign_in")
 	for _, o := range []string{"unreadable", "unavailable", "canceled", "timeout"} {
 		privateAccessTotal.WithLabelValues("uid", o)
+	}
+	for _, o := range []string{linkAllowed, linkBanned, linkStoplist, linkHostDenied, linkInvalid, linkError} {
+		linkGateTotal.WithLabelValues(o)
 	}
 }
 

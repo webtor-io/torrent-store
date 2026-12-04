@@ -40,6 +40,16 @@ torrent_store_private_access_total{caller="uid",outcome="unreadable"} 0
 # TYPE torrent_store_push_total counter
 torrent_store_push_total{outcome="stripped",private="true"} 0
 `)),
+		testutil.CollectAndCompare(linkGateTotal, strings.NewReader(`
+# HELP torrent_store_link_gate_total Gate verdicts of PushLink, PullLink and Files on a link id, by outcome (allowed, banned, stoplist, host_denied, invalid, error).
+# TYPE torrent_store_link_gate_total counter
+torrent_store_link_gate_total{outcome="allowed"} 0
+torrent_store_link_gate_total{outcome="banned"} 0
+torrent_store_link_gate_total{outcome="error"} 0
+torrent_store_link_gate_total{outcome="host_denied"} 0
+torrent_store_link_gate_total{outcome="invalid"} 0
+torrent_store_link_gate_total{outcome="stoplist"} 0
+`)),
 	)
 	os.Exit(m.Run())
 }

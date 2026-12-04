@@ -28,6 +28,16 @@ func flagsContext(t *testing.T, key, previous string) *cli.Context {
 	return cli.NewContext(nil, set, nil)
 }
 
+// rawS3 must give a true nil without S3: a typed nil would look available.
+func TestRawS3(t *testing.T) {
+	if obj := rawS3([]s.StoreProvider{otherTier{}}); obj != nil {
+		t.Fatalf("no S3: %#v, want nil", obj)
+	}
+	if obj := rawS3([]s.StoreProvider{otherTier{}, &p.S3{}}); obj == nil {
+		t.Fatal("S3 not found")
+	}
+}
+
 func TestPrivateRecordsFromFlags(t *testing.T) {
 	cur := hex.EncodeToString(privaterecord.Vector.Key)
 	noS3 := []s.StoreProvider{otherTier{}}
