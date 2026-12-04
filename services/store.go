@@ -52,8 +52,16 @@ var (
 	ErrNotFound = errors.New("store: torrent not found")
 )
 
+// NewStore is the torrent store.
 func NewStore(providers []StoreProvider) *Store {
-	providers = meterProviders(providers)
+	return NewStoreOf("torrent", providers)
+}
+
+// NewStoreOf is a Store over providers whose tier calls are counted under
+// kind. Each Store keeps its own in-process maps, so stores sharing the
+// providers do not share or evict each other's entries.
+func NewStoreOf(kind string, providers []StoreProvider) *Store {
+	providers = meterProviders(kind, providers)
 	cfg := &lazymap.Config{
 		Expire:      5 * time.Minute,
 		StoreErrors: false,

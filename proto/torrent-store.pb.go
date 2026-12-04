@@ -638,6 +638,7 @@ type FilesReply struct {
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Files         []*FileInfo            `protobuf:"bytes,2,rep,name=files,proto3" json:"files,omitempty"`
 	Private       *bool                  `protobuf:"varint,3,opt,name=private,proto3,oneof" json:"private,omitempty"`
+	Link          *LinkInfo              `protobuf:"bytes,4,opt,name=link,proto3" json:"link,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -691,6 +692,13 @@ func (x *FilesReply) GetPrivate() bool {
 		return *x.Private
 	}
 	return false
+}
+
+func (x *FilesReply) GetLink() *LinkInfo {
+	if x != nil {
+		return x.Link
+	}
+	return nil
 }
 
 // The fingerprint request message containing the infoHash
@@ -1049,6 +1057,388 @@ func (x *DeletePrivateRecordsReply) GetDeleted() int32 {
 	return 0
 }
 
+type PushLinkRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Descriptor_   []byte                 `protobuf:"bytes,1,opt,name=descriptor,proto3" json:"descriptor,omitempty"`
+	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
+	Source        string                 `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PushLinkRequest) Reset() {
+	*x = PushLinkRequest{}
+	mi := &file_proto_torrent_store_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushLinkRequest) ProtoMessage() {}
+
+func (x *PushLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushLinkRequest.ProtoReflect.Descriptor instead.
+func (*PushLinkRequest) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *PushLinkRequest) GetDescriptor_() []byte {
+	if x != nil {
+		return x.Descriptor_
+	}
+	return nil
+}
+
+func (x *PushLinkRequest) GetCaller() *Caller {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+func (x *PushLinkRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+type PushLinkReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Outcome       string                 `protobuf:"bytes,2,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PushLinkReply) Reset() {
+	*x = PushLinkReply{}
+	mi := &file_proto_torrent_store_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushLinkReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushLinkReply) ProtoMessage() {}
+
+func (x *PushLinkReply) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushLinkReply.ProtoReflect.Descriptor instead.
+func (*PushLinkReply) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *PushLinkReply) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PushLinkReply) GetOutcome() string {
+	if x != nil {
+		return x.Outcome
+	}
+	return ""
+}
+
+type PullLinkRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Caller        *Caller                `protobuf:"bytes,2,opt,name=caller,proto3" json:"caller,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PullLinkRequest) Reset() {
+	*x = PullLinkRequest{}
+	mi := &file_proto_torrent_store_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullLinkRequest) ProtoMessage() {}
+
+func (x *PullLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullLinkRequest.ProtoReflect.Descriptor instead.
+func (*PullLinkRequest) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *PullLinkRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PullLinkRequest) GetCaller() *Caller {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+type PullLinkReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Descriptor_   []byte                 `protobuf:"bytes,1,opt,name=descriptor,proto3" json:"descriptor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PullLinkReply) Reset() {
+	*x = PullLinkReply{}
+	mi := &file_proto_torrent_store_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullLinkReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullLinkReply) ProtoMessage() {}
+
+func (x *PullLinkReply) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullLinkReply.ProtoReflect.Descriptor instead.
+func (*PullLinkReply) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *PullLinkReply) GetDescriptor_() []byte {
+	if x != nil {
+		return x.Descriptor_
+	}
+	return nil
+}
+
+type LookupLinksRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SourceKey     string                 `protobuf:"bytes,1,opt,name=source_key,json=sourceKey,proto3" json:"source_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupLinksRequest) Reset() {
+	*x = LookupLinksRequest{}
+	mi := &file_proto_torrent_store_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupLinksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupLinksRequest) ProtoMessage() {}
+
+func (x *LookupLinksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupLinksRequest.ProtoReflect.Descriptor instead.
+func (*LookupLinksRequest) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *LookupLinksRequest) GetSourceKey() string {
+	if x != nil {
+		return x.SourceKey
+	}
+	return ""
+}
+
+type LookupLinksReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ids           []string               `protobuf:"bytes,1,rep,name=ids,proto3" json:"ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupLinksReply) Reset() {
+	*x = LookupLinksReply{}
+	mi := &file_proto_torrent_store_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupLinksReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupLinksReply) ProtoMessage() {}
+
+func (x *LookupLinksReply) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupLinksReply.ProtoReflect.Descriptor instead.
+func (*LookupLinksReply) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *LookupLinksReply) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+// Set for a link ID only. fp and fph are 64 hex; secure: src is https;
+// strong: the descriptor's ETag is strong.
+type LinkInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	Host          string                 `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
+	Fp            string                 `protobuf:"bytes,3,opt,name=fp,proto3" json:"fp,omitempty"`
+	Fph           string                 `protobuf:"bytes,4,opt,name=fph,proto3" json:"fph,omitempty"`
+	Secure        bool                   `protobuf:"varint,5,opt,name=secure,proto3" json:"secure,omitempty"`
+	Strong        bool                   `protobuf:"varint,6,opt,name=strong,proto3" json:"strong,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkInfo) Reset() {
+	*x = LinkInfo{}
+	mi := &file_proto_torrent_store_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkInfo) ProtoMessage() {}
+
+func (x *LinkInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_torrent_store_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkInfo.ProtoReflect.Descriptor instead.
+func (*LinkInfo) Descriptor() ([]byte, []int) {
+	return file_proto_torrent_store_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *LinkInfo) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *LinkInfo) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *LinkInfo) GetFp() string {
+	if x != nil {
+		return x.Fp
+	}
+	return ""
+}
+
+func (x *LinkInfo) GetFph() string {
+	if x != nil {
+		return x.Fph
+	}
+	return ""
+}
+
+func (x *LinkInfo) GetSecure() bool {
+	if x != nil {
+		return x.Secure
+	}
+	return false
+}
+
+func (x *LinkInfo) GetStrong() bool {
+	if x != nil {
+		return x.Strong
+	}
+	return false
+}
+
 var File_proto_torrent_store_proto protoreflect.FileDescriptor
 
 const file_proto_torrent_store_proto_rawDesc = "" +
@@ -1089,12 +1479,13 @@ const file_proto_torrent_store_proto_rawDesc = "" +
 	"\x06caller\x18\x02 \x01(\v2\a.CallerR\x06caller\"6\n" +
 	"\bFileInfo\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x12\x16\n" +
-	"\x06length\x18\x02 \x01(\x03R\x06length\"l\n" +
+	"\x06length\x18\x02 \x01(\x03R\x06length\"\x8b\x01\n" +
 	"\n" +
 	"FilesReply\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
 	"\x05files\x18\x02 \x03(\v2\t.FileInfoR\x05files\x12\x1d\n" +
-	"\aprivate\x18\x03 \x01(\bH\x00R\aprivate\x88\x01\x01B\n" +
+	"\aprivate\x18\x03 \x01(\bH\x00R\aprivate\x88\x01\x01\x12\x1d\n" +
+	"\x04link\x18\x04 \x01(\v2\t.LinkInfoR\x04linkB\n" +
 	"\n" +
 	"\b_private\"0\n" +
 	"\x12FingerprintRequest\x12\x1a\n" +
@@ -1117,7 +1508,35 @@ const file_proto_torrent_store_proto_rawDesc = "" +
 	"!DeletePrivateRecordsByUserRequest\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\"5\n" +
 	"\x19DeletePrivateRecordsReply\x12\x18\n" +
-	"\adeleted\x18\x01 \x01(\x05R\adeleted2\x8b\x03\n" +
+	"\adeleted\x18\x01 \x01(\x05R\adeleted\"j\n" +
+	"\x0fPushLinkRequest\x12\x1e\n" +
+	"\n" +
+	"descriptor\x18\x01 \x01(\fR\n" +
+	"descriptor\x12\x1f\n" +
+	"\x06caller\x18\x02 \x01(\v2\a.CallerR\x06caller\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"9\n" +
+	"\rPushLinkReply\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\aoutcome\x18\x02 \x01(\tR\aoutcome\"B\n" +
+	"\x0fPullLinkRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
+	"\x06caller\x18\x02 \x01(\v2\a.CallerR\x06caller\"/\n" +
+	"\rPullLinkReply\x12\x1e\n" +
+	"\n" +
+	"descriptor\x18\x01 \x01(\fR\n" +
+	"descriptor\"3\n" +
+	"\x12LookupLinksRequest\x12\x1d\n" +
+	"\n" +
+	"source_key\x18\x01 \x01(\tR\tsourceKey\"$\n" +
+	"\x10LookupLinksReply\x12\x10\n" +
+	"\x03ids\x18\x01 \x03(\tR\x03ids\"\x84\x01\n" +
+	"\bLinkInfo\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04host\x18\x02 \x01(\tR\x04host\x12\x0e\n" +
+	"\x02fp\x18\x03 \x01(\tR\x02fp\x12\x10\n" +
+	"\x03fph\x18\x04 \x01(\tR\x03fph\x12\x16\n" +
+	"\x06secure\x18\x05 \x01(\bR\x06secure\x12\x16\n" +
+	"\x06strong\x18\x06 \x01(\bR\x06strong2\xa4\x04\n" +
 	"\fTorrentStore\x12\"\n" +
 	"\x04Push\x12\f.PushRequest\x1a\n" +
 	".PushReply\"\x00\x12\"\n" +
@@ -1127,7 +1546,10 @@ const file_proto_torrent_store_proto_rawDesc = "" +
 	"\x05Files\x12\r.FilesRequest\x1a\v.FilesReply\"\x00\x127\n" +
 	"\vFingerprint\x12\x13.FingerprintRequest\x1a\x11.FingerprintReply\"\x00\x12L\n" +
 	"\x12ListPrivateRecords\x12\x1a.ListPrivateRecordsRequest\x1a\x18.ListPrivateRecordsReply\"\x00\x12^\n" +
-	"\x1aDeletePrivateRecordsByUser\x12\".DeletePrivateRecordsByUserRequest\x1a\x1a.DeletePrivateRecordsReply\"\x00B\x04Z\x02./b\x06proto3"
+	"\x1aDeletePrivateRecordsByUser\x12\".DeletePrivateRecordsByUserRequest\x1a\x1a.DeletePrivateRecordsReply\"\x00\x12.\n" +
+	"\bPushLink\x12\x10.PushLinkRequest\x1a\x0e.PushLinkReply\"\x00\x12.\n" +
+	"\bPullLink\x12\x10.PullLinkRequest\x1a\x0e.PullLinkReply\"\x00\x127\n" +
+	"\vLookupLinks\x12\x13.LookupLinksRequest\x1a\x11.LookupLinksReply\"\x00B\x04Z\x02./b\x06proto3"
 
 var (
 	file_proto_torrent_store_proto_rawDescOnce sync.Once
@@ -1141,7 +1563,7 @@ func file_proto_torrent_store_proto_rawDescGZIP() []byte {
 	return file_proto_torrent_store_proto_rawDescData
 }
 
-var file_proto_torrent_store_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_proto_torrent_store_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_proto_torrent_store_proto_goTypes = []any{
 	(*Caller)(nil),                            // 0: Caller
 	(*PushReply)(nil),                         // 1: PushReply
@@ -1162,6 +1584,13 @@ var file_proto_torrent_store_proto_goTypes = []any{
 	(*ListPrivateRecordsReply)(nil),           // 16: ListPrivateRecordsReply
 	(*DeletePrivateRecordsByUserRequest)(nil), // 17: DeletePrivateRecordsByUserRequest
 	(*DeletePrivateRecordsReply)(nil),         // 18: DeletePrivateRecordsReply
+	(*PushLinkRequest)(nil),                   // 19: PushLinkRequest
+	(*PushLinkReply)(nil),                     // 20: PushLinkReply
+	(*PullLinkRequest)(nil),                   // 21: PullLinkRequest
+	(*PullLinkReply)(nil),                     // 22: PullLinkReply
+	(*LookupLinksRequest)(nil),                // 23: LookupLinksRequest
+	(*LookupLinksReply)(nil),                  // 24: LookupLinksReply
+	(*LinkInfo)(nil),                          // 25: LinkInfo
 }
 var file_proto_torrent_store_proto_depIdxs = []int32{
 	0,  // 0: PushRequest.caller:type_name -> Caller
@@ -1169,26 +1598,35 @@ var file_proto_torrent_store_proto_depIdxs = []int32{
 	0,  // 2: TouchRequest.caller:type_name -> Caller
 	0,  // 3: FilesRequest.caller:type_name -> Caller
 	10, // 4: FilesReply.files:type_name -> FileInfo
-	15, // 5: ListPrivateRecordsReply.records:type_name -> PrivateRecordInfo
-	2,  // 6: TorrentStore.Push:input_type -> PushRequest
-	3,  // 7: TorrentStore.Pull:input_type -> PullRequest
-	8,  // 8: TorrentStore.Touch:input_type -> TouchRequest
-	9,  // 9: TorrentStore.Files:input_type -> FilesRequest
-	12, // 10: TorrentStore.Fingerprint:input_type -> FingerprintRequest
-	14, // 11: TorrentStore.ListPrivateRecords:input_type -> ListPrivateRecordsRequest
-	17, // 12: TorrentStore.DeletePrivateRecordsByUser:input_type -> DeletePrivateRecordsByUserRequest
-	1,  // 13: TorrentStore.Push:output_type -> PushReply
-	4,  // 14: TorrentStore.Pull:output_type -> PullReply
-	7,  // 15: TorrentStore.Touch:output_type -> TouchReply
-	11, // 16: TorrentStore.Files:output_type -> FilesReply
-	13, // 17: TorrentStore.Fingerprint:output_type -> FingerprintReply
-	16, // 18: TorrentStore.ListPrivateRecords:output_type -> ListPrivateRecordsReply
-	18, // 19: TorrentStore.DeletePrivateRecordsByUser:output_type -> DeletePrivateRecordsReply
-	13, // [13:20] is the sub-list for method output_type
-	6,  // [6:13] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	25, // 5: FilesReply.link:type_name -> LinkInfo
+	15, // 6: ListPrivateRecordsReply.records:type_name -> PrivateRecordInfo
+	0,  // 7: PushLinkRequest.caller:type_name -> Caller
+	0,  // 8: PullLinkRequest.caller:type_name -> Caller
+	2,  // 9: TorrentStore.Push:input_type -> PushRequest
+	3,  // 10: TorrentStore.Pull:input_type -> PullRequest
+	8,  // 11: TorrentStore.Touch:input_type -> TouchRequest
+	9,  // 12: TorrentStore.Files:input_type -> FilesRequest
+	12, // 13: TorrentStore.Fingerprint:input_type -> FingerprintRequest
+	14, // 14: TorrentStore.ListPrivateRecords:input_type -> ListPrivateRecordsRequest
+	17, // 15: TorrentStore.DeletePrivateRecordsByUser:input_type -> DeletePrivateRecordsByUserRequest
+	19, // 16: TorrentStore.PushLink:input_type -> PushLinkRequest
+	21, // 17: TorrentStore.PullLink:input_type -> PullLinkRequest
+	23, // 18: TorrentStore.LookupLinks:input_type -> LookupLinksRequest
+	1,  // 19: TorrentStore.Push:output_type -> PushReply
+	4,  // 20: TorrentStore.Pull:output_type -> PullReply
+	7,  // 21: TorrentStore.Touch:output_type -> TouchReply
+	11, // 22: TorrentStore.Files:output_type -> FilesReply
+	13, // 23: TorrentStore.Fingerprint:output_type -> FingerprintReply
+	16, // 24: TorrentStore.ListPrivateRecords:output_type -> ListPrivateRecordsReply
+	18, // 25: TorrentStore.DeletePrivateRecordsByUser:output_type -> DeletePrivateRecordsReply
+	20, // 26: TorrentStore.PushLink:output_type -> PushLinkReply
+	22, // 27: TorrentStore.PullLink:output_type -> PullLinkReply
+	24, // 28: TorrentStore.LookupLinks:output_type -> LookupLinksReply
+	19, // [19:29] is the sub-list for method output_type
+	9,  // [9:19] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_proto_torrent_store_proto_init() }
@@ -1203,7 +1641,7 @@ func file_proto_torrent_store_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_torrent_store_proto_rawDesc), len(file_proto_torrent_store_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

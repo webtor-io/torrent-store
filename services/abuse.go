@@ -29,25 +29,59 @@ var (
 	ErrAbuse = errors.New("store: torrent abused")
 )
 
-// Abuse caches the blocking oracle's answers for a minute. The cache is a
-// named field rather than an embedded LazyMap so its Drop/Keys/Len do not
-// leak into Abuse's API.
+// linkVerdictExpire is how long a link verdict is cached (№ 13 (b)): a ban
+// of a link reaches its bytes within a minute as the 30s of this map plus the
+// 30s of link-seeder's LinkStoreMap. Keyed by both arms: a clean answer for
+// sk with version A's fph says nothing about version B.
+const linkVerdictExpire = 30 * time.Second
+
+// Abuse caches the blocking oracle's answers: a minute for torrents,
+// linkExpire for links. The caches are named fields rather than an embedded
+// LazyMap so their Drop/Keys/Len do not leak into Abuse's API.
 type Abuse struct {
-	cache *lazymap.LazyMap[bool]
-	cl    *AbuseClient
+	cache      *lazymap.LazyMap[bool]
+	links      *lazymap.LazyMap[bool]
+	linkExpire time.Duration // kept: lazymap does not report its own
+	cl         *AbuseClient
 }
 
 func NewAbuse(c *cli.Context, cl *AbuseClient) *Abuse {
 	if !c.Bool(AbuseUseFlag) {
 		return nil
 	}
+	return newAbuse(cl, linkVerdictExpire)
+}
+
+func newAbuse(cl *AbuseClient, linkExpire time.Duration) *Abuse {
 	return &Abuse{
 		cl: cl,
 		cache: lazymap.New[bool](&lazymap.Config{
 			Expire:      time.Minute,
 			StoreErrors: false,
 		}),
+		links: lazymap.New[bool](&lazymap.Config{
+			Expire:      linkExpire,
+			StoreErrors: false,
+		}),
+		linkExpire: linkExpire,
 	}
+}
+
+// Link reports whether abuse-store holds a ban on either arm: h (a link ID or
+// source key) or fp (a raw 32-byte digest; empty asks about h alone). One
+// Check carries both, so a link costs one round trip per verdict.
+func (s *Abuse) Link(ctx context.Context, h string, fp []byte) (bool, error) {
+	return s.links.Get(h+"|"+hex.EncodeToString(fp), func() (bool, error) {
+		cl, err := s.cl.Get()
+		if err != nil {
+			return false, err
+		}
+		r, err := cl.Check(ctx, &as.CheckRequest{Infohash: h, Fingerprint: fp})
+		if err != nil {
+			return false, err
+		}
+		return r.GetExists(), nil
+	})
 }
 
 // CheckFingerprint reports whether this content fingerprint belongs to blocked

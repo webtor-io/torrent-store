@@ -49,6 +49,7 @@ func ParseDefaultTrackers(c *cli.Context) []string {
 type abuseChecker interface {
 	Get(ctx context.Context, h string) (bool, error)
 	CheckFingerprint(ctx context.Context, fp []byte) (bool, error)
+	Link(ctx context.Context, h string, fp []byte) (bool, error)
 }
 
 type Server struct {

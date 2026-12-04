@@ -33,6 +33,16 @@ service TorrentStore {
 
   // DeletePrivateRecordsByUser deletes every record of uid.
   rpc DeletePrivateRecordsByUser (DeletePrivateRecordsByUserRequest) returns (DeletePrivateRecordsReply) {}
+
+  // PushLink stores a link descriptor (links.Descriptor, canonical JSON) under
+  // its ID after the gates. The first record of an ID is the last: other bytes
+  // are ALREADY_EXISTS. Refusals: PERMISSION_DENIED (ban, stoplist; a denied
+  // host with ErrorInfo reason host_denied), INVALID_ARGUMENT, UNAVAILABLE.
+  rpc PushLink    (PushLinkRequest)    returns (PushLinkReply) {}
+  // PullLink returns the descriptor of a link ID after the same gates.
+  rpc PullLink    (PullLinkRequest)    returns (PullLinkReply) {}
+  // LookupLinks lists the IDs stored under a source key; UNAVAILABLE without S3.
+  rpc LookupLinks (LookupLinksRequest) returns (LookupLinksReply) {}
 }
 
 // Caller is declared by the caller; there is no gRPC auth. uid is verified by
@@ -123,6 +133,7 @@ message FilesReply {
   string name             = 1;
   repeated FileInfo files = 2;
   optional bool private   = 3;
+  LinkInfo link           = 4;
 }
 
 // The fingerprint request message containing the infoHash
@@ -167,3 +178,13 @@ message DeletePrivateRecordsByUserRequest {
 message DeletePrivateRecordsReply {
   int32 deleted = 1;
 }
+
+message PushLinkRequest    { bytes descriptor = 1; Caller caller = 2; string source = 3; }
+message PushLinkReply      { string id = 1; string outcome = 2; } // created | existing
+message PullLinkRequest    { string id = 1; Caller caller = 2; }
+message PullLinkReply      { bytes descriptor = 1; }
+message LookupLinksRequest { string source_key = 1; }
+message LookupLinksReply   { repeated string ids = 1; }
+// Set for a link ID only. fp and fph are 64 hex; secure: src is https;
+// strong: the descriptor's ETag is strong.
+message LinkInfo { string kind = 1; string host = 2; string fp = 3; string fph = 4; bool secure = 5; bool strong = 6; }

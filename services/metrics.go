@@ -71,10 +71,12 @@ var (
 	// outcome. The backend label is the provider's own Name() (badger,
 	// redis, s3); op is the interface method, with derived reads/writes
 	// suffixed by kind, so the set is fixed by the code, not the traffic.
+	// kind is the Store the call came from (torrent, link): both walk the
+	// same tiers, and only the label tells whose miss rate a panel shows.
 	backendOpsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "torrent_store_backend_ops_total",
-		Help: "Calls into a storage tier, by backend, operation and outcome (ok, not_found, error).",
-	}, []string{"backend", "op", "outcome"})
+		Help: "Calls into a storage tier, by backend, operation, outcome (ok, not_found, error) and store kind (torrent, link).",
+	}, []string{"backend", "op", "outcome", "kind"})
 
 	// backendOpSeconds is the latency of the same calls. Buckets reach 10s:
 	// the HTTP client behind S3 times out at 10s, so anything past that is
@@ -164,13 +166,15 @@ func countPush(private bool, outcome string, err error) {
 // without a timer at each call site.
 type meteredProvider struct {
 	StoreProvider
+	kind string
 }
 
-// meterProviders wraps each provider so its calls are counted and timed.
-func meterProviders(providers []StoreProvider) []StoreProvider {
+// meterProviders wraps each provider so its calls are counted and timed
+// under the kind of the Store that owns them.
+func meterProviders(kind string, providers []StoreProvider) []StoreProvider {
 	out := make([]StoreProvider, 0, len(providers))
 	for _, p := range providers {
-		out = append(out, meteredProvider{p})
+		out = append(out, meteredProvider{p, kind})
 	}
 	return out
 }
@@ -178,7 +182,7 @@ func meterProviders(providers []StoreProvider) []StoreProvider {
 func (m meteredProvider) observe(op string, start time.Time, err error) {
 	backend := m.Name()
 	backendOpSeconds.WithLabelValues(backend, op).Observe(time.Since(start).Seconds())
-	backendOpsTotal.WithLabelValues(backend, op, opOutcome(err)).Inc()
+	backendOpsTotal.WithLabelValues(backend, op, opOutcome(err), m.kind).Inc()
 }
 
 func (m meteredProvider) Push(ctx context.Context, h string, torrent []byte) (ok bool, err error) {

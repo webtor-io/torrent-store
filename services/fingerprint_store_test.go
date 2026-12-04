@@ -214,6 +214,22 @@ type fakeAbuse struct {
 	byDigest  map[string]bool
 	err       error
 	fpQueries int
+	links     []linkQuery
+}
+
+// linkQuery is one Link call as fakeAbuse saw it.
+type linkQuery struct {
+	h  string
+	fp []byte
+}
+
+// Link answers like abuse-store's Check: banned when either arm is.
+func (f *fakeAbuse) Link(_ context.Context, h string, fp []byte) (bool, error) {
+	f.links = append(f.links, linkQuery{h, bytes.Clone(fp)})
+	if f.err != nil {
+		return false, f.err
+	}
+	return f.byHash[h] || f.byDigest[hex.EncodeToString(fp)], nil
 }
 
 func (f *fakeAbuse) Get(_ context.Context, h string) (bool, error) { return f.byHash[h], nil }

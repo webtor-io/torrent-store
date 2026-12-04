@@ -94,9 +94,9 @@ func TestBackendOpsCounted(t *testing.T) {
 	store := NewStore([]StoreProvider{fast, broken})
 	const h = "feed0001"
 
-	pullNF := ops("fast-tier", "pull", outcomeNotFound)
-	pushErr := ops("broken-tier", "push", outcomeError)
-	pushOK := ops("fast-tier", "push", outcomeOK)
+	pullNF := opsOf("torrent", "fast-tier", "pull", outcomeNotFound)
+	pushErr := opsOf("torrent", "broken-tier", "push", outcomeError)
+	pushOK := opsOf("torrent", "fast-tier", "push", outcomeOK)
 
 	if _, err := store.Push(context.Background(), h, []byte("d8:announce0:e")); err == nil {
 		t.Fatal("expected push to fail on the broken tier")
@@ -106,19 +106,36 @@ func TestBackendOpsCounted(t *testing.T) {
 	}
 
 	// Push walks tiers in reverse: broken first, fails, fast never reached.
-	if got := ops("broken-tier", "push", outcomeError) - pushErr; got != 1 {
+	if got := opsOf("torrent", "broken-tier", "push", outcomeError) - pushErr; got != 1 {
 		t.Fatalf("broken-tier push/error = %v, want 1", got)
 	}
-	if got := ops("fast-tier", "push", outcomeOK) - pushOK; got != 0 {
+	if got := opsOf("torrent", "fast-tier", "push", outcomeOK) - pushOK; got != 0 {
 		t.Fatalf("fast-tier push/ok = %v, want 0", got)
 	}
-	if got := ops("fast-tier", "pull", outcomeNotFound) - pullNF; got != 1 {
+	if got := opsOf("torrent", "fast-tier", "pull", outcomeNotFound) - pullNF; got != 1 {
 		t.Fatalf("fast-tier pull/not_found = %v, want 1", got)
 	}
 }
 
-func ops(backend, op, outcome string) float64 {
-	return testutil.ToFloat64(backendOpsTotal.WithLabelValues(backend, op, outcome))
+// The link store walks the same tiers; its calls are told apart by kind,
+// or a panel could not say whose miss rate it shows.
+func TestBackendOpsCountedByKind(t *testing.T) {
+	tier := newFakeProvider("kind-tier", true)
+	torrents, links := NewStore([]StoreProvider{tier}), NewStoreOf("link", []StoreProvider{tier})
+	tBefore, lBefore := opsOf("torrent", "kind-tier", "pull", outcomeNotFound), opsOf("link", "kind-tier", "pull", outcomeNotFound)
+	_, _ = torrents.Pull(ctx, "feed0005")
+	_, _ = links.Pull(ctx, "link/feed0005")
+	_, _ = links.Pull(ctx, "link/feed0006")
+	if d := opsOf("torrent", "kind-tier", "pull", outcomeNotFound) - tBefore; d != 1 {
+		t.Fatalf("torrent pull/not_found delta = %v, want 1", d)
+	}
+	if d := opsOf("link", "kind-tier", "pull", outcomeNotFound) - lBefore; d != 2 {
+		t.Fatalf("link pull/not_found delta = %v, want 2", d)
+	}
+}
+
+func opsOf(kind, backend, op, outcome string) float64 {
+	return testutil.ToFloat64(backendOpsTotal.WithLabelValues(backend, op, outcome, kind))
 }
 
 func manifests(result string) float64 {
@@ -290,6 +307,9 @@ type abuseDown struct{}
 
 func (abuseDown) Get(context.Context, string) (bool, error) { return false, errors.New("down") }
 func (abuseDown) CheckFingerprint(context.Context, []byte) (bool, error) {
+	return false, errors.New("down")
+}
+func (abuseDown) Link(context.Context, string, []byte) (bool, error) {
 	return false, errors.New("down")
 }
 
