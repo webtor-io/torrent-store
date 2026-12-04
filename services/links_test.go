@@ -2,18 +2,27 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/webtor-io/torrent-store/links"
 	pb "github.com/webtor-io/torrent-store/proto"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -423,6 +432,155 @@ func TestLinkLogsCarryNoAddress(t *testing.T) {
 				t.Fatalf("%q leaks %q", s, f)
 			}
 		}
+	}
+}
+
+// bufClient serves srv over bufconn with the server's own interceptors (as
+// TestGRPCHandledTotal does): the caller sees the status as it crosses the wire.
+func bufClient(t *testing.T, srv *Server) pb.TorrentStoreClient {
+	t.Helper()
+	gs := (&GRPCServer{s: srv}).newServer()
+	lis := bufconn.Listen(1 << 20)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufconn",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return pb.NewTorrentStoreClient(conn)
+}
+
+// The seeder 8715643 tells a refusal by "PermissionDenied" in the error text
+// (TWS/server/services/web_seeder.go:276-280) and then never goes to Vault.
+func TestTorrentRPCsRefuseLinkClass(t *testing.T) {
+	srv, _, _, a := linkServer(t)
+	id, raw, _ := direct(t, srcA, etag1, fpF)
+	mustPushLink(t, srv, raw)
+	// A gate before the branch would answer the ban, without the reason.
+	a.byHash[id], a.links = true, nil
+	cl := bufClient(t, srv)
+	for name, call := range map[string]func() error{
+		"Pull":            func() error { _, err := cl.Pull(ctx, &pb.PullRequest{InfoHash: id}); return err },
+		"Pull upper case": func() error { _, err := cl.Pull(ctx, &pb.PullRequest{InfoHash: strings.ToUpper(id)}); return err },
+		"Fingerprint":     func() error { _, err := cl.Fingerprint(ctx, &pb.FingerprintRequest{InfoHash: id}); return err },
+		"Fingerprint upper": func() error {
+			_, err := cl.Fingerprint(ctx, &pb.FingerprintRequest{InfoHash: strings.ToUpper(id)})
+			return err
+		},
+	} {
+		err := call()
+		if status.Code(err) != codes.PermissionDenied || refusalReason(err) != reasonLinkClass || !strings.Contains(err.Error(), "PermissionDenied") {
+			t.Fatalf("%s: %v, reason %q; want PermissionDenied, %s", name, err, refusalReason(err), reasonLinkClass)
+		}
+	}
+	if len(a.links) != 0 {
+		t.Fatalf("abuse-store asked %d times", len(a.links))
+	}
+}
+
+func TestFilesOfLink(t *testing.T) {
+	srv, _, _, a := linkServer(t)
+	id, raw, d := direct(t, srcA, etag1, fpF)
+	mustPushLink(t, srv, raw)
+	want := &pb.FilesReply{
+		Name:    "b.mp4",
+		Files:   []*pb.FileInfo{{Path: []string{"b.mp4"}, Length: 734003200}},
+		Private: proto.Bool(false),
+		Link:    &pb.LinkInfo{Kind: "direct", Host: "files.example.org", Fp: fpF, Secure: true, Strong: true},
+	}
+	for _, h := range []string{id, strings.ToUpper(id)} {
+		r, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: h})
+		if err != nil || !proto.Equal(r, want) {
+			t.Fatalf("Files(%s): %v, %v; want %v", h, r, err, want)
+		}
+	}
+
+	plain := *d
+	plain.Src = "http://files.example.org/a/b.mp4"
+	plain.SK = links.SourceKey(plain.Src)
+	plain.ETag, plain.MTime = `W/"x"`, mtime
+	mustPushLink(t, srv, encode(t, &plain))
+	r, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: plain.ID()})
+	if err != nil || r.GetLink().GetSecure() || r.GetLink().GetStrong() || r.GetLink().GetHost() != "files.example.org" {
+		t.Fatalf("Files of an http link with a weak etag: %v, %v", r, err)
+	}
+
+	a.byHash[d.SK] = true
+	_, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: id})
+	wantRefusal(t, err, codes.PermissionDenied, "")
+}
+
+func TestTouchOfLink(t *testing.T) {
+	srv, _, _, a := linkServer(t)
+	id, raw, _ := direct(t, srcA, etag1, fpF)
+	mustPushLink(t, srv, raw)
+	a.links = nil
+	r, err := srv.Touch(ctx, &pb.TouchRequest{InfoHash: id, Caller: &pb.Caller{Internal: true}})
+	if err != nil || r.GetAccess() != "allowed" || len(a.links) != 0 {
+		t.Fatalf("Touch: %v, %v, %d questions to abuse-store", r, err, len(a.links))
+	}
+	_, err = srv.Touch(ctx, &pb.TouchRequest{InfoHash: links.Prefix + strings.Repeat("0", 28)})
+	wantRefusal(t, err, codes.NotFound, "")
+}
+
+// Editing the ConfigMap refuses a stored link without a restart.
+func TestLinkDenyHosts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "LINK_DENY_HOSTS")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	write("example.org")
+	srv, _, _, _ := linkServer(t)
+	srv.SetDenyHosts(links.NewDenyFile(path, func() time.Time { return clock }))
+	denied := func() float64 { return testutil.ToFloat64(linkGateTotal.WithLabelValues(linkHostDenied)) }
+	before := denied()
+
+	nid, nraw, _ := direct(t, "https://files.example.net/a/b.mp4", etag1, fpF)
+	mustPushLink(t, srv, nraw)
+	_, raw, _ := direct(t, "https://cdn.example.org/a/b.mp4", etag1, fpF)
+	_, err := pushLink(srv, raw)
+	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
+	if _, err = pullLink(srv, nid); err != nil {
+		t.Fatalf("PullLink of another host: %v", err)
+	}
+	if _, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: nid}); err != nil {
+		t.Fatalf("Files of another host: %v", err)
+	}
+
+	write("*")
+	clock = clock.Add(links.DenyReload)
+	_, err = pullLink(srv, nid)
+	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
+	_, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: nid})
+	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
+	if d := denied() - before; d != 3 {
+		t.Fatalf("host_denied moved by %v, want 3", d)
+	}
+}
+
+func TestSetDenyHostsLine(t *testing.T) {
+	line := func(d *links.DenyFile) string {
+		hook := logtest.NewGlobal()
+		defer hook.Reset()
+		NewServer(NewStore(nil), nil, nil, nil).SetDenyHosts(d)
+		if len(hook.AllEntries()) != 1 {
+			t.Fatalf("%d lines", len(hook.AllEntries()))
+		}
+		return hook.LastEntry().Message
+	}
+	if l := line(nil); l != "link deny hosts: off, LINK_DENY_HOSTS_FILE is not set" {
+		t.Fatalf("off: %q", l)
+	}
+	if l := line(links.NewDenyFile("/etc/webtor/links/LINK_DENY_HOSTS", nil)); l != "link deny hosts: /etc/webtor/links/LINK_DENY_HOSTS, re-read every 30s" {
+		t.Fatalf("on: %q", l)
 	}
 }
 

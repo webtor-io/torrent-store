@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -172,6 +174,17 @@ func removeDots(in string) string {
 func SourceKey(norm string) string {
 	h := sha1.Sum([]byte("u1\x00" + norm))
 	return hex.EncodeToString(h[:])
+}
+
+// Site is the registrable domain (eTLD+1) of host, lower case, without one
+// trailing dot. An IP, a public suffix itself or a name like localhost has no
+// eTLD+1 and is its own site.
+func Site(host string) string {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if s, err := publicsuffix.EffectiveTLDPlusOne(h); err == nil {
+		return s
+	}
+	return h
 }
 
 // Strong reports whether etag is a strong validator.

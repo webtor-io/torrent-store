@@ -8,6 +8,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/urfave/cli"
 	cs "github.com/webtor-io/common-services"
+	"github.com/webtor-io/torrent-store/links"
 	s "github.com/webtor-io/torrent-store/services"
 	p "github.com/webtor-io/torrent-store/services/providers"
 )
@@ -38,6 +39,7 @@ func configureServe(c *cli.Command) {
 	c.Flags = s.RegisterStoplistFlags(c.Flags)
 	c.Flags = s.RegisterServerFlags(c.Flags)
 	c.Flags = s.RegisterPrivateFlags(c.Flags)
+	c.Flags = s.RegisterLinkFlags(c.Flags)
 }
 
 func serve(c *cli.Context) (err error) {
@@ -118,6 +120,7 @@ func serve(c *cli.Context) (err error) {
 	server := s.NewServer(store, abuse, stoplist, s.ParseDefaultTrackers(c))
 	server.SetPrivate(records)
 	server.SetLinks(linkStore, rawS3(shared))
+	server.SetDenyHosts(links.NewDenyFile(c.String(s.LinkDenyHostsFileFlag), nil))
 
 	// Setting GRPC Server
 	grpcServer := s.NewGRPCServer(c, server)

@@ -77,6 +77,28 @@ func TestAbuseGateMatrix(t *testing.T) {
 			t.Fatalf("Touch must stay ungated, got %v", err)
 		}
 	})
+
+	t.Run("banned link id", func(t *testing.T) {
+		srv, _, _, a := linkServer(t)
+		id, raw, _ := direct(t, srcA, etag1, fpF)
+		mustPushLink(t, srv, raw)
+		a.byHash[id] = true
+
+		_, err := srv.PushLink(ctx, &pb.PushLinkRequest{Descriptor_: raw})
+		wantRefusal(t, err, codes.PermissionDenied, "")
+		_, err = srv.PullLink(ctx, &pb.PullLinkRequest{Id: id})
+		wantRefusal(t, err, codes.PermissionDenied, "")
+		_, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: id})
+		wantRefusal(t, err, codes.PermissionDenied, "")
+		// Touch refreshes the storage TTL; serving is gated by the reads.
+		_, err = srv.Touch(ctx, &pb.TouchRequest{InfoHash: id})
+		wantRefusal(t, err, codes.OK, "")
+		// A link id is no torrent: refused before any gate.
+		_, err = srv.Pull(ctx, &pb.PullRequest{InfoHash: id})
+		wantRefusal(t, err, codes.PermissionDenied, reasonLinkClass)
+		_, err = srv.Fingerprint(ctx, &pb.FingerprintRequest{InfoHash: id})
+		wantRefusal(t, err, codes.PermissionDenied, reasonLinkClass)
+	})
 }
 
 // A torrent the stoplist refused at Push is never stored, so Touch used to

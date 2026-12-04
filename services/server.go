@@ -9,6 +9,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/urfave/cli"
 	"github.com/webtor-io/lazymap"
+	"github.com/webtor-io/torrent-store/links"
 	pb "github.com/webtor-io/torrent-store/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -67,6 +68,7 @@ type Server struct {
 	p       *PrivateRecords // nil until SetPrivate: private records unavailable
 	ls      *Store          // nil until SetLinks: link RPCs answer Unavailable
 	lobj    RecordObjects   // raw S3 for link-src markers; nil without S3
+	deny    *links.DenyFile // LINK_DENY_HOSTS; nil denies no host
 }
 
 func NewServer(s *Store, a *Abuse, sl *Stoplist, defaultTrackers []string) *Server {
@@ -99,6 +101,9 @@ func (s *Server) Pull(ctx context.Context, in *pb.PullRequest) (*pb.PullReply, e
 	hLog := log.WithField("infoHash", in.GetInfoHash()).WithField("method", "pull")
 	hLog.Info("pull torrent request")
 
+	if id := linkID(in.GetInfoHash()); id != "" {
+		return nil, refuseLinkClass(id)
+	}
 	if err := s.gateInfoHash(ctx, in.GetInfoHash(), hLog, t); err != nil {
 		return nil, err
 	}
@@ -330,6 +335,9 @@ func hasManifestStamp(blob []byte, stamp string) bool {
 func (s *Server) Files(ctx context.Context, in *pb.FilesRequest) (*pb.FilesReply, error) {
 	t := time.Now()
 	infoHash := in.GetInfoHash()
+	if id := linkID(infoHash); id != "" {
+		return s.filesOfLink(ctx, id)
+	}
 	hLog := log.WithField("infoHash", infoHash).WithField("method", "files")
 	hLog.Info("files manifest request")
 
@@ -405,6 +413,9 @@ func (s *Server) Fingerprint(ctx context.Context, in *pb.FingerprintRequest) (*p
 	hLog := log.WithField("infoHash", infoHash).WithField("method", "fingerprint")
 	hLog.Info("fingerprint request")
 
+	if id := linkID(infoHash); id != "" {
+		return nil, refuseLinkClass(id)
+	}
 	if err := s.gateInfoHash(ctx, infoHash, hLog, t); err != nil {
 		return nil, err
 	}
@@ -466,6 +477,9 @@ func rpcError(err error, hLog *log.Entry, t time.Time, h string, msg string) err
 func (s *Server) Touch(ctx context.Context, in *pb.TouchRequest) (*pb.TouchReply, error) {
 	t := time.Now()
 	infoHash := in.GetInfoHash()
+	if id := linkID(infoHash); id != "" {
+		return s.touchLink(ctx, id, in.GetCaller())
+	}
 	hLog := log.WithField("infoHash", infoHash).WithField("method", "touch")
 	hLog.Info("touch torrent request")
 

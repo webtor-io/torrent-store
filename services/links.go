@@ -9,10 +9,12 @@ import (
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
+	"github.com/urfave/cli"
 	"github.com/webtor-io/torrent-store/links"
 	pb "github.com/webtor-io/torrent-store/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // Links: an immutable descriptor (links.Descriptor) under a link id, in every
@@ -25,6 +27,45 @@ import (
 const maxLinkVersions = 20
 
 const msgLinksOff = "links are not set up on this server"
+
+// Refusals of link ids that carry ErrorInfo. A ban and the stoplist carry
+// none, as for a torrent. host_denied is one reason for PushLink, PullLink and
+// Files: rest-api answers it with link_door, "links are off", and the text
+// says so rather than "blocked".
+const (
+	reasonLinkClass  = "link_class"
+	reasonHostDenied = "host_denied"
+	msgLinkClass     = "a link id is not a torrent: use PullLink"
+	msgHostDenied    = "links of this host are turned off"
+)
+
+// LinkDenyHostsFileFlag names the file of LINK_DENY_HOSTS.
+const LinkDenyHostsFileFlag = "link-deny-hosts-file"
+
+// RegisterLinkFlags adds the flags of links.
+func RegisterLinkFlags(f []cli.Flag) []cli.Flag {
+	return append(f, cli.StringFlag{
+		Name:   LinkDenyHostsFileFlag,
+		EnvVar: "LINK_DENY_HOSTS_FILE",
+		Usage:  "file of hosts whose links are refused (key LINK_DENY_HOSTS of ConfigMap links), re-read every 30s; * refuses every link",
+	})
+}
+
+// linkID is the link id an infohash field carries, in lower case; "" when it
+// carries none. Callers send ids in any case.
+func linkID(h string) string {
+	if id := strings.ToLower(h); links.Is(id) {
+		return id
+	}
+	return ""
+}
+
+// refuseLinkClass answers a torrent RPC that is no use on a link id: Pull and
+// Fingerprint, before any gate. The seeder reads PermissionDenied as a refusal
+// and does not go on to Vault.
+func refuseLinkClass(id string) error {
+	return refusal(codes.PermissionDenied, reasonLinkClass, msgLinkClass+" id="+id)
+}
 
 // LinkKey is the tier key of a link descriptor. The "/" keeps it apart from
 // the bare infohash keys and out of S3.ListRoot.
@@ -61,6 +102,17 @@ func (s *Server) SetLinks(ls *Store, obj RecordObjects) {
 	}
 	if obj == nil {
 		log.Info("links: descriptors live in Badger for an hour, S3 is not configured")
+	}
+}
+
+// SetDenyHosts gives the server its LINK_DENY_HOSTS file (nil: no host is
+// denied) and logs the line of that dependency.
+func (s *Server) SetDenyHosts(d *links.DenyFile) {
+	s.deny = d
+	if d == nil {
+		log.Info("link deny hosts: off, LINK_DENY_HOSTS_FILE is not set")
+	} else {
+		log.Infof("link deny hosts: %s, re-read every %v", d.Path(), links.DenyReload)
 	}
 }
 
@@ -160,6 +212,51 @@ func (s *Server) LookupLinks(ctx context.Context, in *pb.LookupLinksRequest) (*p
 	return &pb.LookupLinksReply{Ids: ids}, nil
 }
 
+// filesOfLink is Files of a link id: the manifest of a link is its descriptor,
+// one file, behind the same gates as PullLink.
+func (s *Server) filesOfLink(ctx context.Context, id string) (*pb.FilesReply, error) {
+	hLog := log.WithField("id", id).WithField("method", "files")
+	hLog.Info("files of link request")
+	d, _, err := s.readLink(ctx, id, hLog)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.gateLink(ctx, d, id, false, hLog); err != nil {
+		return nil, err
+	}
+	hLog.Info("sending files of link")
+	return &pb.FilesReply{
+		Name:    d.Name,
+		Files:   []*pb.FileInfo{{Path: []string{d.Name}, Length: d.Size}},
+		Private: proto.Bool(false),
+		Link:    &pb.LinkInfo{Kind: d.K, Host: d.Host(), Fp: d.FP, Secure: d.Secure(), Strong: links.Strong(d.ETag)},
+	}, nil
+}
+
+// touchLink is Touch of a link id: it refreshes the storage TTL and runs no
+// gate, as for a torrent; serving is gated by PullLink and Files.
+func (s *Server) touchLink(ctx context.Context, id string, c *pb.Caller) (*pb.TouchReply, error) {
+	hLog := log.WithField("id", id).WithField("method", "touch")
+	hLog.Info("touch link request")
+	if s.ls == nil {
+		return nil, status.Error(codes.Unavailable, msgLinksOff)
+	}
+	_, err := s.ls.Touch(ctx, LinkKey(id))
+	if errors.Is(err, ErrNotFound) {
+		hLog.Info("link not found")
+		return nil, status.Errorf(codes.NotFound, "unable to find link id=%s", id)
+	}
+	if err != nil {
+		hLog.WithError(err).Warn("failed to touch link")
+		return nil, status.Errorf(codes.Unavailable, "failed to touch link id=%s", id)
+	}
+	reply := &pb.TouchReply{}
+	if c != nil {
+		reply.Access = "allowed"
+	}
+	return reply, nil
+}
+
 // readLink reads the descriptor of a link id for PullLink and Files. The ban
 // of the id is asked before the read, as gateInfoHash is before a torrent's,
 // and the stored bytes are verified again, not trusted.
@@ -195,8 +292,8 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 // gateLink runs the gates on a verified descriptor of id, every one hard:
 // bans of id with fp and of sk; with past, of up to maxLinkVersions past
 // versions of sk (a new version of a banned address stays closed); then the
-// stoplist on the name. One verdict is counted, none when the versions could
-// not be listed.
+// stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
+// counted, none when the versions could not be listed.
 func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
 	outcome := linkAllowed
 	defer func() {
@@ -232,6 +329,12 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 			hLog.WithField("rule", ruleLabel(cr)).Warn("link found in stoplist")
 			return status.Errorf(codes.PermissionDenied, "found in stoplist id=%s", id)
 		}
+	}
+	// The host stays out of the log line, as the address does.
+	if s.deny.Denies(d.Host()) {
+		outcome = linkHostDenied
+		hLog.Warn("links of the host are turned off")
+		return refusal(codes.PermissionDenied, reasonHostDenied, msgHostDenied+" id="+id)
 	}
 	return nil
 }

@@ -1,0 +1,95 @@
+package links
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
+)
+
+func TestSite(t *testing.T) {
+	for host, want := range map[string]string{
+		"a.b.example.org": "example.org",
+		"EXAMPLE.ORG":     "example.org",
+		"example.org.":    "example.org",
+		"a.example.lan":   "example.lan",
+		"127.0.0.1":       "127.0.0.1",
+		"::1":             "::1",
+		"org":             "org",
+		"localhost":       "localhost",
+	} {
+		if got := Site(host); got != want {
+			t.Errorf("Site(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestDenyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "LINK_DENY_HOSTS")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	f := NewDenyFile(path, func() time.Time { return clock })
+
+	write("WWW.Example.ORG, example.net\nexample.lan")
+	for _, h := range []string{"cdn.example.org", "example.net", "a.example.lan"} {
+		if !f.Denies(h) {
+			t.Fatalf("1: %s is not denied", h)
+		}
+	}
+	if f.Denies("thp.test") {
+		t.Fatal("1: thp.test is denied")
+	}
+
+	write("*")
+	if f.Denies("thp.test") {
+		t.Fatal("2: re-read before DenyReload")
+	}
+	clock = clock.Add(DenyReload)
+	if !f.Denies("thp.test") {
+		t.Fatal("2: * does not deny thp.test")
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(DenyReload)
+	if f.Denies("cdn.example.org") {
+		t.Fatal("3: a missing file still denies")
+	}
+
+	write("example.org")
+	clock = clock.Add(DenyReload)
+	if !f.Denies("cdn.example.org") {
+		t.Fatal("4: example.org is not denied")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	clock = clock.Add(DenyReload)
+	if !f.Denies("cdn.example.org") {
+		t.Fatal("4: a read error dropped the list")
+	}
+	if len(hook.AllEntries()) != 1 || hook.LastEntry().Level != log.WarnLevel {
+		t.Fatalf("4: %d log lines, want one warning", len(hook.AllEntries()))
+	}
+
+	if NewDenyFile("", nil) != nil {
+		t.Fatal("5: no path, yet a DenyFile")
+	}
+	if (*DenyFile)(nil).Denies("example.org") {
+		t.Fatal("5: nil denies")
+	}
+}
