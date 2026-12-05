@@ -142,13 +142,28 @@ kubectl -n webtor exec deploy/torrent-store -- /server link rm --id <ID>
 - `info` prints `fp` and `fph`. `fph` is the ban key of automated channels (the
   content bound to its site); the bare `fp` is for the operator in a moderation
   session only.
-- `rm` deletes the record from S3 and Redis. The marker stays, so the ID remains
-  a version of its `sk`. Badger copies on the pods expire 1h after their last
-  Touch; `rm` does not reach them.
+- `rm` deletes the record from S3 and Redis and prints `"s3":"deleted"`, or
+  `"s3":"absent"` when S3 holds no record of the ID (a mistyped ID). The marker
+  stays, so the ID remains a version of its `sk`. Badger copies on the pods
+  expire 1h after their last Touch; `rm` does not reach them.
 - A complaint about an address arrives as a mail without a ban, with the line
   `Source key: <sk>`: run `link keys --sk <sk>`, then `link info --id <ID>` for
-  each version, and decide: a ban by ID with `fph`, or
-  `abuse-store-client push --hash <sk> --extra-hash <ID>…`.
+  each version, and decide on one of two bans. Both go to abuse-store's admin
+  port: the public one holds a form notice until the reporter confirms it and
+  ignores `--actor`. `--kind` is required there (REQUIRE_KIND); a rightholder's
+  complaint is `copyright`. `--actor` is one of abuse-store's ACTORS (`owner`,
+  `claude-code`, …). Each push mails support once.
+
+  ```
+  kubectl -n webtor port-forward deploy/abuse-store 50052:50052 &
+  # in an abuse-store checkout
+  # by ID with fph: this version, and the same content on every address of its site
+  go run ./client -H 127.0.0.1 -P 50052 push --work "<what the complaint names>" \
+    --kind copyright --actor owner --source mail --hash <ID> --fingerprint <fph>
+  # by sk: every version of the address, the ones to come included
+  go run ./client -H 127.0.0.1 -P 50052 push --work "<what the complaint names>" \
+    --kind copyright --actor owner --source mail --hash <sk> --extra-hash <ID> --extra-hash <ID>
+  ```
 
 ## Client usage
 
