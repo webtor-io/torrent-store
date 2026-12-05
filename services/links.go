@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
@@ -96,7 +97,8 @@ func LinkVersions(ctx context.Context, obj RecordObjects, sk string) ([]string, 
 }
 
 // SetLinks gives the server its link store and raw S3 (nil without S3) and
-// logs a line per dependency that shapes links. The abuse oracle is read
+// logs a line per dependency that shapes links; without S3, the last tier and
+// how long a descriptor lives there. The abuse oracle is read
 // here, so it is set before.
 func (s *Server) SetLinks(ls *Store, obj RecordObjects) {
 	s.ls, s.lobj = ls, obj
@@ -105,9 +107,23 @@ func (s *Server) SetLinks(ls *Store, obj RecordObjects) {
 	} else {
 		log.Info("link bans: on")
 	}
-	if obj == nil {
-		log.Info("links: descriptors live in Badger for an hour, S3 is not configured")
+	if obj == nil && len(ls.providers) > 0 {
+		last := ls.providers[len(ls.providers)-1]
+		if m, ok := last.(meteredProvider); ok {
+			last = m.StoreProvider
+		}
+		if e, ok := last.(Expirer); ok {
+			log.Infof("links: descriptors live in %s for %v, S3 is not configured", last.Name(), e.Expire())
+		} else {
+			log.Infof("links: descriptors live in %s, S3 is not configured", last.Name())
+		}
 	}
+}
+
+// Expirer is a tier whose records expire (Badger, Redis): Expire is their
+// TTL.
+type Expirer interface {
+	Expire() time.Duration
 }
 
 // SetDenyHosts gives the server its LINK_DENY_HOSTS file (nil: no host is

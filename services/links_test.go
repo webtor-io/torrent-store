@@ -743,34 +743,50 @@ func TestSetDenyHostsLine(t *testing.T) {
 	}
 }
 
+// expiring is a tier whose records live ttl, as Badger and Redis.
+type expiring struct {
+	*fakeProvider
+	ttl time.Duration
+}
+
+func (e expiring) Expire() time.Duration { return e.ttl }
+
 func TestSetLinksStartLines(t *testing.T) {
-	lines := func(srv *Server, obj RecordObjects) []string {
+	lines := func(srv *Server, obj RecordObjects, tiers []StoreProvider) []string {
 		hook := logtest.NewGlobal()
 		defer hook.Reset()
-		srv.SetLinks(NewStoreOf("link", nil), obj)
+		srv.SetLinks(NewStoreOf("link", tiers), obj)
 		var out []string
 		for _, e := range hook.AllEntries() {
 			out = append(out, e.Message)
 		}
 		return out
 	}
-	off := lines(NewServer(NewStore(nil), nil, nil, nil), nil)
-	for _, l := range []string{
-		"link bans: off, abuse-store is not configured",
-		"links: descriptors live in Badger for an hour, S3 is not configured",
+	// M5: the line names the last tier and its TTL, whatever they are.
+	for _, c := range []struct {
+		tiers []StoreProvider
+		want  string
+	}{
+		{[]StoreProvider{expiring{newFakeProvider("badger", true), time.Hour}},
+			"links: descriptors live in badger for 1h0m0s, S3 is not configured"},
+		{[]StoreProvider{expiring{newFakeProvider("badger", true), time.Hour}, expiring{newFakeProvider("redis", true), 24 * time.Hour}},
+			"links: descriptors live in redis for 24h0m0s, S3 is not configured"},
 	} {
-		if !slices.Contains(off, l) {
-			t.Fatalf("lines %q lack %q", off, l)
+		off := lines(NewServer(NewStore(nil), nil, nil, nil), nil, c.tiers)
+		for _, l := range []string{"link bans: off, abuse-store is not configured", c.want} {
+			if !slices.Contains(off, l) {
+				t.Fatalf("lines %q lack %q", off, l)
+			}
 		}
 	}
 	srv := NewServer(NewStore(nil), nil, nil, nil)
 	srv.a = &fakeAbuse{}
-	on := lines(srv, newMemObjects())
+	on := lines(srv, newMemObjects(), []StoreProvider{expiring{newFakeProvider("badger", true), time.Hour}})
 	if !slices.Contains(on, "link bans: on") {
 		t.Fatalf("lines %q lack link bans: on", on)
 	}
 	for _, l := range on {
-		if strings.Contains(l, "Badger") {
+		if strings.Contains(l, "descriptors live") {
 			t.Fatalf("S3 configured, yet %q", l)
 		}
 	}

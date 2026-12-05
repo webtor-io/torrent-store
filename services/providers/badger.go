@@ -87,6 +87,9 @@ func (s *Badger) runValueLogGC() bool {
 	return s.db.RunValueLogGC(0.7) == nil
 }
 
+// Expire is the TTL of a record.
+func (s *Badger) Expire() time.Duration { return s.exp }
+
 func (s *Badger) Name() string {
 	return "badger"
 }
