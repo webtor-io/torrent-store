@@ -164,16 +164,23 @@ func (l *linkTool) rm(ctx context.Context, id string) error {
 	if !links.Is(id) {
 		return errNotLinkID
 	}
-	if err := l.obj.DeleteObject(ctx, s.LinkKey(id)); err != nil {
+	// Looked up first, so a mistyped id is reported absent, not deleted.
+	// Redis is cleared either way: a copy may outlive its S3 record.
+	store := "deleted"
+	if _, err := l.obj.GetObject(ctx, s.LinkKey(id)); errors.Is(err, s.ErrNotFound) {
+		store = "absent"
+	} else if err != nil {
+		return fmt.Errorf("link %s: s3: %w", id, err)
+	} else if err = l.obj.DeleteObject(ctx, s.LinkKey(id)); err != nil {
 		return fmt.Errorf("link %s: s3: %w", id, err)
 	}
 	cache := "off"
 	if l.redis != nil {
 		if err := l.redis.Delete(ctx, s.LinkKey(id)); err != nil {
-			return fmt.Errorf("link %s: s3 deleted, redis: %w", id, err)
+			return fmt.Errorf("link %s: s3 %s, redis: %w", id, store, err)
 		}
 		cache = "deleted"
 	}
 	fmt.Fprintln(os.Stderr, "badger copies on the pods expire 1h after their last Touch")
-	return l.print(map[string]string{"id": id, "s3": "deleted", "redis": cache})
+	return l.print(map[string]string{"id": id, "s3": store, "redis": cache})
 }

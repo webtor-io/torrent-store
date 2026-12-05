@@ -186,12 +186,22 @@ func TestLinkRm(t *testing.T) {
 	if _, ok := b.objs["link-src/"+d.SK+"/"+id]; !ok {
 		t.Error("marker deleted")
 	}
-	if !slices.Equal(c.deleted, []string{s.LinkKey(id)}) || !strings.Contains(out.String(), `"redis":"deleted"`) {
+	if !slices.Equal(c.deleted, []string{s.LinkKey(id)}) || !strings.Contains(out.String(), `"redis":"deleted"`) ||
+		!strings.Contains(out.String(), `"s3":"deleted"`) {
 		t.Errorf("cache %v, out %s", c.deleted, out.String())
 	}
+	// T6: an id with no record (deleted above, or mistyped) is said to be
+	// absent, not deleted; a Redis copy left behind still goes.
+	b.ops = nil
 	l2, out2 := newTool(b, nil)
-	if err := l2.rm(context.Background(), id); err != nil || !strings.Contains(out2.String(), `"redis":"off"`) {
-		t.Errorf("no redis: err=%v out=%s", err, out2.String())
+	if err := l2.rm(context.Background(), id); err != nil || !strings.Contains(out2.String(), `"redis":"off"`) ||
+		!strings.Contains(out2.String(), `"s3":"absent"`) || slices.Contains(b.ops, "del "+s.LinkKey(id)) {
+		t.Errorf("absent, no redis: err=%v out=%s ops=%v", err, out2.String(), b.ops)
+	}
+	l3, out3 := newTool(b, c)
+	if err := l3.rm(context.Background(), id); err != nil || !strings.Contains(out3.String(), `"s3":"absent"`) ||
+		len(c.deleted) != 2 {
+		t.Errorf("absent, redis: err=%v out=%s cache %v", err, out3.String(), c.deleted)
 	}
 	b.ops = nil
 	if err := l.rm(context.Background(), strings.Repeat("a", 40)); err == nil || len(b.ops) != 0 {
