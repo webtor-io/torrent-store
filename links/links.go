@@ -26,7 +26,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -54,14 +56,18 @@ var signParams = map[string]bool{
 	"x-amz-signature": true, "x-goog-signature": true, "signature": true,
 	"key-pair-id": true, "sig": true, "hdnts": true, "hdnea": true,
 	"token": true, "expires": true, "key": true, "auth": true,
+	"access_token": true, "secret_token": true, "api-key": true, "api_key": true, "apikey": true,
 }
 
 // Normalize returns the canonical form of an http(s) address: lower-case
-// scheme and host, no default or empty port, no fragment, %XX normalized and
-// dot segments removed. The path case, www., the scheme, a trailing slash, an
-// empty query and the order of parameters stay as they are.
+// scheme and host, a non-ASCII host in IDNA (ASCII) form, no trailing dot on
+// the host, no default or empty port, a port without leading zeros, no
+// fragment, %XX normalized and dot segments removed. The path case, www., the
+// scheme, a trailing slash, an empty query and the order of parameters stay as
+// they are.
 func Normalize(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
 	// u.Host comes %-decoded. A Unicode space (no name has one) would be
 	// trimmed by the next Normalize, and an IPv6 zone ("%25eth0", a local
 	// interface) comes out as a raw "%" the next url.Parse refuses.
@@ -72,15 +78,55 @@ func Normalize(raw string) (string, error) {
 	if u.User != nil || signed(u.RawQuery) {
 		return "", ErrSigned
 	}
-	host := strings.ToLower(u.Host)
-	if port := u.Port(); port == "" || port == "80" && u.Scheme == "http" || port == "443" && u.Scheme == "https" {
-		host = strings.TrimSuffix(host, ":"+port)
+	host := "[" + strings.ToLower(u.Hostname()) + "]"
+	if !strings.HasPrefix(u.Host, "[") {
+		if host, err = asciiHost(u.Hostname()); err != nil || host == "" || strings.HasSuffix(host, ".") {
+			return "", ErrAddress
+		}
 	}
-	s := u.Scheme + "://" + host + removeDots(pct(u.EscapedPath()))
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			return "", ErrAddress
+		}
+		if !(n == 80 && u.Scheme == "http" || n == 443 && u.Scheme == "https") {
+			host += ":" + strconv.FormatUint(n, 10)
+		}
+	}
+	s := u.Scheme + "://" + host + removeDots(pct(rawPath(raw)))
 	if u.RawQuery != "" || u.ForceQuery {
 		s += "?" + pct(u.RawQuery)
 	}
 	return s, nil
+}
+
+// rawPath is the path of a parsed absolute address as written, cut the way
+// url.Parse cuts it: the fragment, then the query, then the authority up to
+// the first "/". Not u.EscapedPath: it drops RawPath when the path has a raw
+// space or non-ASCII byte and re-escapes the decoded path, so %2F became "/".
+func rawPath(raw string) string {
+	raw, _, _ = strings.Cut(raw, "#")
+	raw, _, _ = strings.Cut(raw, "?")
+	_, rest, _ := strings.Cut(raw, "//")
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		return rest[i:]
+	}
+	return ""
+}
+
+// asciiHost is a host name (no port, not an IP literal in brackets) as net/http
+// dials it, without one trailing dot. Like net/http, it runs IDNA (UTS-46
+// lookup) only on a host with a byte >= 0x80: IDNA refuses ASCII names such
+// as my_host.example.org that net/http fetches. An ASCII host is lower-cased.
+func asciiHost(h string) (string, error) {
+	if !strings.ContainsFunc(h, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		h = strings.ToLower(h)
+	} else if a, err := idna.Lookup.ToASCII(h); err != nil {
+		return "", err
+	} else {
+		h = a
+	}
+	return strings.TrimSuffix(h, "."), nil
 }
 
 // signed splits the query by hand: url.ParseQuery silently drops a pair with
@@ -104,8 +150,8 @@ func signed(rawQuery string) bool {
 
 // pct decodes %XX of unreserved characters and writes the other %XX in upper
 // case. Bytes a URI cannot carry raw are escaped: space, non-ASCII,
-// `"<>\^{|} and a % that starts no escape. The path comes from EscapedPath and
-// has none of them, a raw query may. Kept raw, they break idempotence: a space
+// `"<>\^{|} and a % that starts no escape. The raw path and query may have
+// them. Kept raw, they break idempotence: a space
 // left last once the fragment is cut is trimmed by the next Normalize, and in
 // "%%370" the decoded "7" makes a new escape, "%70".
 func pct(s string) string {
@@ -176,11 +222,15 @@ func SourceKey(norm string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Site is the registrable domain (eTLD+1) of host, lower case, without one
-// trailing dot. An IP, a public suffix itself or a name like localhost has no
-// eTLD+1 and is its own site.
+// Site is the registrable domain (eTLD+1) of host, lower case, a non-ASCII
+// host in IDNA form (asciiHost), without one trailing dot. A host IDNA refuses
+// stays itself in lower case. An IP, a public suffix itself or a name like
+// localhost has no eTLD+1 and is its own site.
 func Site(host string) string {
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	h, err := asciiHost(host)
+	if err != nil {
+		h = strings.TrimSuffix(strings.ToLower(host), ".")
+	}
 	if s, err := publicsuffix.EffectiveTLDPlusOne(h); err == nil {
 		return s
 	}

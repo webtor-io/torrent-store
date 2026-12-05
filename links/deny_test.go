@@ -20,6 +20,13 @@ func TestSite(t *testing.T) {
 		"::1":             "::1",
 		"org":             "org",
 		"localhost":       "localhost",
+		// W2-19: ASCII hosts are only lower-cased, IDNA runs on the others; a
+		// host IDNA refuses is its lower-cased self.
+		"my_host.example.org":                            "example.org",
+		"AB--CD.example.org":                             "example.org",
+		"\uff25\uff38\uff21\uff2d\uff30\uff2c\uff25.org": "example.org",
+		"cdn.ex\u00e4mple.org.":                          "xn--exmple-cua.org",
+		"EX\u00c4MPLE\u2488.ORG":                         "ex\u00e4mple\u2488.org",
 	} {
 		if got := Site(host); got != want {
 			t.Errorf("Site(%q) = %q, want %q", host, got, want)

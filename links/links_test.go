@@ -106,6 +106,21 @@ var normalizeCases = []struct{ name, in, want string }{
 	{"raw space in query", "https://files.example.org/b.mp4?x= y #t", "https://files.example.org/b.mp4?x=%20y%20"},
 	{"raw utf-8 in query", "https://files.example.org/b.mp4?q=ф|", "https://files.example.org/b.mp4?q=%D1%84%7C"},
 	{"lone % in query", "https://files.example.org/b.mp4?d=50%&e=%%370", "https://files.example.org/b.mp4?d=50%25&e=%2570"},
+	// W2-19: ASCII hosts net/http fetches stay as they are; IDNA runs only on
+	// a host with a byte >= 0x80, as net/http does; one trailing dot goes.
+	{"underscore host", "http://my_host.example.org/a.mp4", ""},
+	{"double hyphen host", "http://ab--cd.example.org/a.mp4", ""},
+	{"leading hyphen host", "http://-a.example.org/a.mp4", ""},
+	{"fullwidth host", "http://\uff25\uff38\uff21\uff2d\uff30\uff2c\uff25.org/a.mp4", "http://example.org/a.mp4"},
+	{"unicode host", "http://ex\u00e4mple.org/a", "http://xn--exmple-cua.org/a"},
+	{"trailing dot", "http://EXAMPLE.org./a.mp4", "http://example.org/a.mp4"},
+	{"trailing dot, unicode", "http://ex\u00e4mple.org./a", "http://xn--exmple-cua.org/a"},
+	{"trailing dot, port", "http://example.org.:8080/a.mp4", "http://example.org:8080/a.mp4"},
+	{"raw path keeps %2F", "http://example.org/a%2Fb/c d.mp4", "http://example.org/a%2Fb/c%20d.mp4"},
+	{"raw path keeps %2F, unicode", "http://example.org/a%2Fb/\u00fc.mp4", "http://example.org/a%2Fb/%C3%BC.mp4"},
+	{"port leading zeros, default", "http://example.org:0080/a.mp4", "http://example.org/a.mp4"},
+	{"port leading zeros, https default", "https://example.org:00443/a.mp4", "https://example.org/a.mp4"},
+	{"port leading zeros", "http://example.org:08080/a.mp4", "http://example.org:8080/a.mp4"},
 }
 
 func TestNormalize(t *testing.T) {
@@ -158,6 +173,14 @@ func TestNormalizeRefuses(t *testing.T) {
 		{"upper case", base + "?TOKEN=t", ErrSigned},
 		{"semicolon", base + "?a=1;sig=s", ErrSigned},
 		{"escaped name", base + "?%73ig=s", ErrSigned},
+		{"access_token", base + "?access_token=t", ErrSigned},
+		{"secret_token", base + "?secret_token=t", ErrSigned},
+		{"api-key", base + "?api-key=k", ErrSigned},
+		{"api_key", base + "?api_key=k", ErrSigned},
+		{"apikey", base + "?APIKEY=k", ErrSigned},
+		{"idna refuses", "http://ex\u00e4mple\u2488.org/a.mp4", ErrAddress},
+		{"only a dot", "http://./a.mp4", ErrAddress},
+		{"two trailing dots", "http://example.org../a.mp4", ErrAddress},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := Normalize(c.in)
@@ -196,6 +219,23 @@ func TestNormalizeIdempotent(t *testing.T) {
 			t.Errorf("Normalize(%q) = %q, %v; want %q", once, twice, err, once)
 		}
 	}
+}
+
+// FuzzNormalize: a normalized address is a fixed point of Normalize. Run it
+// with go test -fuzz=FuzzNormalize ./links.
+func FuzzNormalize(f *testing.F) {
+	for _, c := range normalizeCases {
+		f.Add(c.in)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		once, err := Normalize(in)
+		if err != nil {
+			return
+		}
+		if twice, err := Normalize(once); err != nil || twice != once {
+			t.Errorf("Normalize(%q) = %q; Normalize of that = %q, %v", in, once, twice, err)
+		}
+	})
 }
 
 func TestIs(t *testing.T) {
