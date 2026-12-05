@@ -162,8 +162,15 @@ func TestPullLink(t *testing.T) {
 	other := *d
 	other.Src = "https://files.example.net/a/b.mp4"
 	tier.torrents[LinkKey(id)] = encode(t, &other)
+	// M2: a stored record that fails Verify is our fault, not the caller's:
+	// Internal, which the TorrentStoreErrors alert counts. Files reads the same.
 	_, err = pullLink(srv, id)
-	wantRefusal(t, err, codes.InvalidArgument, "")
+	wantRefusal(t, err, codes.Internal, "")
+	_, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: id})
+	wantRefusal(t, err, codes.Internal, "")
+	tier.torrents[LinkKey(id)] = []byte("{")
+	_, err = pullLink(srv, id)
+	wantRefusal(t, err, codes.Internal, "")
 }
 
 func TestLinkGates(t *testing.T) {

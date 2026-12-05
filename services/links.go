@@ -289,7 +289,9 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 	if err != nil {
 		linkGateTotal.WithLabelValues(linkInvalid).Inc()
 		hLog.WithError(err).Error("stored link descriptor is invalid")
-		return nil, nil, status.Error(codes.InvalidArgument, err.Error())
+		// Internal, not InvalidArgument: the caller sent a valid id, the
+		// record is ours, and TorrentStoreErrors does not count the latter.
+		return nil, nil, status.Error(codes.Internal, err.Error())
 	}
 	return d, b, nil
 }
