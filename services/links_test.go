@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/webtor-io/torrent-store/links"
 	pb "github.com/webtor-io/torrent-store/proto"
@@ -248,36 +249,91 @@ func TestLinkGates(t *testing.T) {
 	})
 }
 
-func TestPushLinkPastVersionsCapped(t *testing.T) {
-	srv, _, obj, a := linkServer(t)
-	id, raw, d := direct(t, srcA, etag1, fpF)
-	// Markers sort after id, and id has one too (a record lost after its
-	// marker was written): the first 20 past versions are the first 20 others.
+// pastVersions marks n past versions of d's address that sort after id, plus
+// id itself (a record lost after its marker was written) and a key that is
+// not a link id, and returns the past ids in key order.
+func pastVersions(t *testing.T, obj *memObjects, id string, d *links.Descriptor, n int) []string {
+	t.Helper()
 	if id >= links.Prefix+"ff" {
 		t.Fatal("fixture: id must sort before the markers")
 	}
-	markers := map[string]bool{}
-	for i := range 25 {
+	var ids []string
+	for i := range n {
 		pid := links.Prefix + fmt.Sprintf("ff%026x", i)
-		markers[pid] = true
+		ids = append(ids, pid)
 		_ = obj.PutObject(ctx, "link-src/"+d.SK+"/"+pid, nil)
 	}
 	_ = obj.PutObject(ctx, "link-src/"+d.SK+"/"+id, nil)
 	_ = obj.PutObject(ctx, "link-src/"+d.SK+"/x", nil)
+	return ids
+}
 
-	mustPushLink(t, srv, raw)
-	past := 0
+// pastAsked counts the questions about past versions in ids; the own id is
+// never one.
+func pastAsked(t *testing.T, a *fakeAbuse, id string, ids []string) int {
+	t.Helper()
+	n := 0
 	for _, q := range a.links {
 		if len(q.fp) == 0 && q.h == id {
 			t.Fatal("own id asked as a past version")
 		}
-		if len(q.fp) == 0 && markers[q.h] {
-			past++
+		if len(q.fp) == 0 && slices.Contains(ids, q.h) {
+			n++
 		}
 	}
-	if past != maxLinkVersions {
-		t.Fatalf("%d past versions asked, want %d", past, maxLinkVersions)
-	}
+	return n
+}
+
+// S3: every past version is asked about, up to maxLinkVersions; a ban of the
+// last one in key order closes the insert.
+func TestPushLinkPastVersions(t *testing.T) {
+	t.Run("all 200 asked", func(t *testing.T) {
+		srv, _, obj, a := linkServer(t)
+		id, raw, d := direct(t, srcA, etag1, fpF)
+		ids := pastVersions(t, obj, id, d, maxLinkVersions)
+		mustPushLink(t, srv, raw)
+		if n := pastAsked(t, a, id, ids); n != maxLinkVersions {
+			t.Fatalf("%d past versions asked, want %d", n, maxLinkVersions)
+		}
+	})
+	t.Run("25th banned", func(t *testing.T) {
+		srv, _, obj, a := linkServer(t)
+		id, raw, d := direct(t, srcA, etag1, fpF)
+		ids := pastVersions(t, obj, id, d, 25)
+		a.byHash[ids[24]] = true
+		_, err := pushLink(srv, raw)
+		wantRefusal(t, err, codes.PermissionDenied, "")
+	})
+	// More past versions than are asked about: refused as a ban, with no
+	// question about any of them and no address in the log.
+	t.Run("201 refused", func(t *testing.T) {
+		srv, tier, obj, a := linkServer(t)
+		id, raw, d := direct(t, srcA, etag1, fpF)
+		ids := pastVersions(t, obj, id, d, maxLinkVersions+1)
+		hook := logtest.NewGlobal()
+		defer hook.Reset()
+		_, err := pushLink(srv, raw)
+		wantRefusal(t, err, codes.PermissionDenied, "")
+		if !strings.Contains(err.Error(), "restricted by the rightholder") {
+			t.Fatalf("refusal %q, want the text of a ban", err)
+		}
+		if n := pastAsked(t, a, id, ids); n != 0 {
+			t.Fatalf("%d past versions asked, want 0", n)
+		}
+		if _, ok := tier.torrents[LinkKey(id)]; ok {
+			t.Fatal("stored past the refusal")
+		}
+		warned := false
+		for _, e := range hook.AllEntries() {
+			if line, _ := e.String(); strings.Contains(line, "files.example.org") {
+				t.Fatalf("log line carries the address: %s", line)
+			}
+			warned = warned || e.Level == logrus.WarnLevel && e.Data["versions"] == maxLinkVersions+1
+		}
+		if !warned {
+			t.Fatal("no warning naming the number of versions")
+		}
+	})
 }
 
 func hexDecode(t *testing.T, s string) []byte {

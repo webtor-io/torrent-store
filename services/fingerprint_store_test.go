@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,6 +211,7 @@ func TestFingerprintDigestRejectsUnusable(t *testing.T) {
 
 // fakeAbuse is a scripted blocking oracle.
 type fakeAbuse struct {
+	mu        sync.Mutex // Link is called from several goroutines
 	byHash    map[string]bool
 	byDigest  map[string]bool
 	err       error
@@ -225,6 +227,8 @@ type linkQuery struct {
 
 // Link answers like abuse-store's Check: banned when either arm is.
 func (f *fakeAbuse) Link(_ context.Context, h string, fp []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.links = append(f.links, linkQuery{h, bytes.Clone(fp)})
 	if f.err != nil {
 		return false, f.err

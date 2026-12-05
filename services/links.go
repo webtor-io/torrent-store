@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
@@ -23,8 +24,12 @@ import (
 // text: it may carry a secret, so only id, sk, method and outcome do.
 
 // maxLinkVersions is how many past versions of sk PushLink asks abuse-store
-// about. A ban of sk itself closes every version without them.
-const maxLinkVersions = 20
+// about, linkVersionBatch at a time; an address with more is refused as
+// banned (S3). A ban of sk itself closes every version without them.
+const (
+	maxLinkVersions  = 200
+	linkVersionBatch = 20
+)
 
 const msgLinksOff = "links are not set up on this server"
 
@@ -290,8 +295,9 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 }
 
 // gateLink runs the gates on a verified descriptor of id, every one hard:
-// bans of id with fp and of sk with fph; with past, of up to maxLinkVersions
-// past versions of sk (a new version of a banned address stays closed); then
+// bans of id with fp and of sk with fph; with past, of every past version of
+// sk, refused as banned past maxLinkVersions (a new version of a banned
+// address stays closed); then
 // the stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
 // counted, none when the versions could not be listed.
 func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
@@ -319,8 +325,15 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 			return status.Errorf(codes.Unavailable, "failed to list link versions id=%s", id)
 		}
 		ids = slices.DeleteFunc(ids, func(p string) bool { return p == id })
-		for _, pid := range ids[:min(len(ids), maxLinkVersions)] {
-			if outcome, err = s.askLink(ctx, pid, nil, id, hLog); err != nil {
+		// Key order is random: a cut would let a source with many versions
+		// hide a banned one past it.
+		if len(ids) > maxLinkVersions {
+			outcome = linkBanned
+			hLog.WithField("versions", len(ids)).Warn("too many past versions of the address to check, refused as banned")
+			return status.Errorf(codes.PermissionDenied, "restricted by the rightholder id=%s", id)
+		}
+		for batch := range slices.Chunk(ids, linkVersionBatch) {
+			if outcome, err = s.askLinks(ctx, batch, id, hLog); err != nil {
 				return err
 			}
 		}
@@ -339,6 +352,23 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		return refusal(codes.PermissionDenied, reasonHostDenied, msgHostDenied+" id="+id)
 	}
 	return nil
+}
+
+// askLinks asks abuse-store about every one of hs alone, at once, for a call
+// on id, and answers as askLink would have for the first of hs refused.
+func (s *Server) askLinks(ctx context.Context, hs []string, id string, hLog *log.Entry) (string, error) {
+	outs, errs := make([]string, len(hs)), make([]error, len(hs))
+	var wg sync.WaitGroup
+	for i, h := range hs {
+		wg.Go(func() { outs[i], errs[i] = s.askLink(ctx, h, nil, id, hLog) })
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return outs[i], err
+		}
+	}
+	return linkAllowed, nil
 }
 
 // askLink asks abuse-store about h and fp (raw; nil asks about h alone) for a
