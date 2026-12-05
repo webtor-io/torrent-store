@@ -3,6 +3,7 @@ package links
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,4 +100,56 @@ func TestDenyFile(t *testing.T) {
 	if (*DenyFile)(nil).Denies("example.org") {
 		t.Fatal("5: nil denies")
 	}
+}
+
+// M7, T4: a load says how many entries it took and which it ignored, once per
+// change of the file; a missing file is said once, and so is its return.
+func TestDenyFileLogs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "LINK_DENY_HOSTS")
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	f := NewDenyFile(path, func() time.Time { return clock })
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	step := func(name string, want ...string) {
+		t.Helper()
+		hook.Reset()
+		f.Denies("example.org")
+		clock = clock.Add(DenyReload)
+		var got []string
+		for _, e := range hook.AllEntries() {
+			if e.Level != log.InfoLevel {
+				t.Errorf("%s: %s line %q, want info", name, e.Level, e.Message)
+			}
+			line, _ := e.String()
+			got = append(got, line)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s: lines %q, want %d", name, got, len(want))
+		}
+		for i, w := range want {
+			if !strings.Contains(got[i], w) {
+				t.Fatalf("%s: line %q lacks %q", name, got[i], w)
+			}
+		}
+	}
+
+	step("missing at start", "is missing")
+	step("still missing")
+	if err := os.WriteFile(path, []byte("example.org:8080 https://example.net/ example.lan *"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	step("back", "is back", `entry="example.org:8080"`, `entry="https://example.net/"`, "entries=4 ignored=2")
+	if !f.all || f.sites["example.org"] || len(f.sites) != 1 {
+		t.Fatalf("sites %v, want example.lan only and *", f.sites)
+	}
+	step("unchanged")
+	if err := os.WriteFile(path, []byte("example.lan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	step("changed", "entries=1 ignored=0")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	step("gone", "is missing")
+	step("still gone")
 }

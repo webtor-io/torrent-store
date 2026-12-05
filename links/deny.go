@@ -18,16 +18,20 @@ const DenyReload = 30 * time.Second
 // DenyFile is the file of hosts whose links are refused (key LINK_DENY_HOSTS
 // of ConfigMap links), read again every DenyReload, so an edit applies
 // without a restart. Entries are split by commas or white space; "*" denies
-// every host, any other entry denies its Site.
+// every host, an entry with "/" or ":" is ignored (logged), any other entry
+// denies its Site.
 type DenyFile struct {
 	path string
 	now  func() time.Time
 
-	mu     sync.Mutex
-	loaded bool
-	at     time.Time
-	all    bool
-	sites  map[string]bool
+	mu      sync.Mutex
+	loaded  bool
+	at      time.Time
+	all     bool
+	sites   map[string]bool
+	missing bool   // the last read found no file
+	read    bool   // text holds the file as last parsed
+	text    string // to log a load only when the file changed
 }
 
 // NewDenyFile reads path lazily; "" is nil, which denies nothing. now nil is
@@ -62,22 +66,43 @@ func (f *DenyFile) Denies(host string) bool {
 // load reads the file. A missing file is an empty list: a key removed from
 // the ConfigMap lifts the denial. Any other error keeps the list read before:
 // a broken volume must not lift it. Reads come once per DenyReload, so the
-// warning does too.
+// warning does too. Info lines come only on a change: the file goes missing,
+// comes back, or reads other than before. An entry with "/" or ":" is a URL or
+// host:port, which matches no Site: it is ignored, and said so.
 func (f *DenyFile) load() {
 	b, err := os.ReadFile(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		b, err = nil, nil
+		if !f.missing {
+			log.WithField("path", f.path).Info("link deny hosts file is missing, no host is denied")
+		}
+		f.missing, f.read, f.all, f.sites = true, false, false, nil
+		return
 	}
 	if err != nil {
 		log.WithError(err).Warn("failed to read link deny hosts, keeping the hosts read before")
 		return
 	}
+	if f.missing {
+		log.WithField("path", f.path).Info("link deny hosts file is back")
+		f.missing = false
+	}
+	if f.read && string(b) == f.text {
+		return
+	}
+	f.read, f.text = true, string(b)
 	f.all, f.sites = false, map[string]bool{}
-	for _, e := range strings.FieldsFunc(string(b), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		if e == "*" {
+	entries := strings.FieldsFunc(f.text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	ignored := 0
+	for _, e := range entries {
+		switch {
+		case e == "*":
 			f.all = true
-		} else {
+		case strings.ContainsAny(e, "/:"):
+			ignored++
+			log.WithField("entry", e).Info("link deny hosts: entry ignored, a host name is expected, not a URL or host:port")
+		default:
 			f.sites[Site(e)] = true
 		}
 	}
+	log.WithField("entries", len(entries)).WithField("ignored", ignored).Info("link deny hosts loaded")
 }
