@@ -47,6 +47,9 @@ func NewRedis(c *cli.Context, cl *cs.RedisClient) *Redis {
 	}
 }
 
+// Expire is the TTL of a record.
+func (s *Redis) Expire() time.Duration { return s.exp }
+
 func (s *Redis) Name() string {
 	return "redis"
 }

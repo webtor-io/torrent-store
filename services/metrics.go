@@ -51,6 +51,17 @@ const (
 	pushError     = outcomeError
 )
 
+// Link gate outcomes, one per PushLink, PullLink or Files call on a link id
+// that reached a verdict: a NotFound or Unavailable before one is not counted.
+const (
+	linkAllowed    = "allowed"
+	linkBanned     = "banned"      // abuse-store holds a ban on the id, fp, sk or a past version of sk
+	linkStoplist   = "stoplist"    // the name hit the stoplist
+	linkHostDenied = "host_denied" // LINK_DENY_HOSTS
+	linkInvalid    = "invalid"     // the descriptor or the id failed links.Parse, links.Verify or links.Is
+	linkError      = outcomeError  // abuse-store did not answer
+)
+
 var (
 	// grpcMetrics is the standard gRPC server instrumentation
 	// (grpc_server_started_total, grpc_server_handled_total{grpc_code},
@@ -71,10 +82,12 @@ var (
 	// outcome. The backend label is the provider's own Name() (badger,
 	// redis, s3); op is the interface method, with derived reads/writes
 	// suffixed by kind, so the set is fixed by the code, not the traffic.
+	// kind is the Store the call came from (torrent, link): both walk the
+	// same tiers, and only the label tells whose miss rate a panel shows.
 	backendOpsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "torrent_store_backend_ops_total",
-		Help: "Calls into a storage tier, by backend, operation and outcome (ok, not_found, error).",
-	}, []string{"backend", "op", "outcome"})
+		Help: "Calls into a storage tier, by backend, operation, outcome (ok, not_found, error) and store kind (torrent, link).",
+	}, []string{"backend", "op", "outcome", "kind"})
 
 	// backendOpSeconds is the latency of the same calls. Buckets reach 10s:
 	// the HTTP client behind S3 times out at 10s, so anything past that is
@@ -103,6 +116,12 @@ var (
 		Help: "Push calls whose torrent parsed, dry_run aside, by private flag and outcome (stored, merged, kept, stripped, blind, refused, malformed, error).",
 	}, []string{"private", "outcome"})
 
+	// linkGateTotal counts the gate verdicts on link ids, see the link outcomes.
+	linkGateTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "torrent_store_link_gate_total",
+		Help: "Gate verdicts of PushLink, PullLink and Files on a link id, by outcome (allowed, banned, stoplist, host_denied, invalid, error).",
+	}, []string{"outcome"})
+
 	// privateAccessTotal counts Server.access: caller legacy (no Caller),
 	// internal or uid. A malformed uid or hash is refused before it and
 	// not counted.
@@ -123,6 +142,9 @@ func init() {
 	privateAccessTotal.WithLabelValues("legacy", "sign_in")
 	for _, o := range []string{"unreadable", "unavailable", "canceled", "timeout"} {
 		privateAccessTotal.WithLabelValues("uid", o)
+	}
+	for _, o := range []string{linkAllowed, linkBanned, linkStoplist, linkHostDenied, linkInvalid, linkError} {
+		linkGateTotal.WithLabelValues(o)
 	}
 }
 
@@ -164,13 +186,15 @@ func countPush(private bool, outcome string, err error) {
 // without a timer at each call site.
 type meteredProvider struct {
 	StoreProvider
+	kind string
 }
 
-// meterProviders wraps each provider so its calls are counted and timed.
-func meterProviders(providers []StoreProvider) []StoreProvider {
+// meterProviders wraps each provider so its calls are counted and timed
+// under the kind of the Store that owns them.
+func meterProviders(kind string, providers []StoreProvider) []StoreProvider {
 	out := make([]StoreProvider, 0, len(providers))
 	for _, p := range providers {
-		out = append(out, meteredProvider{p})
+		out = append(out, meteredProvider{p, kind})
 	}
 	return out
 }
@@ -178,7 +202,7 @@ func meterProviders(providers []StoreProvider) []StoreProvider {
 func (m meteredProvider) observe(op string, start time.Time, err error) {
 	backend := m.Name()
 	backendOpSeconds.WithLabelValues(backend, op).Observe(time.Since(start).Seconds())
-	backendOpsTotal.WithLabelValues(backend, op, opOutcome(err)).Inc()
+	backendOpsTotal.WithLabelValues(backend, op, opOutcome(err), m.kind).Inc()
 }
 
 func (m meteredProvider) Push(ctx context.Context, h string, torrent []byte) (ok bool, err error) {

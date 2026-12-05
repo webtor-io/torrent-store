@@ -38,20 +38,24 @@ func sharedProviders(c *cli.Context, httpCl *http.Client) ([]s.StoreProvider, fu
 	return providers, func() { redisCl.Close() }
 }
 
-// privateRecords parses the key flags (an error is FATAL: serve returns it) and
-// finds the S3 provider among shared; no S3 provider means a nil RecordObjects.
-// shared never holds a nil *p.S3, so obj is a true nil interface without S3,
-// never a typed nil that would look available.
+// rawS3 finds the S3 provider among shared for raw object access. shared never
+// holds a nil *p.S3, so without S3 this is a true nil interface, never a typed
+// nil that would look available.
+func rawS3(shared []s.StoreProvider) s.RecordObjects {
+	for _, sp := range shared {
+		if s3, ok := sp.(*p.S3); ok {
+			return s3
+		}
+	}
+	return nil
+}
+
+// privateRecords parses the key flags (an error is FATAL: serve returns it);
+// records live in rawS3(shared).
 func privateRecords(c *cli.Context, shared []s.StoreProvider) (*s.PrivateRecords, error) {
 	keys, err := privaterecord.ParseKeys(c.String(s.PrivateTrackersKeyFlag), c.String(s.PrivateTrackersKeyPreviousFlag))
 	if err != nil {
 		return nil, fmt.Errorf("PRIVATE_TRACKERS_KEY: %w", err)
 	}
-	var obj s.RecordObjects
-	for _, sp := range shared {
-		if s3, ok := sp.(*p.S3); ok {
-			obj = s3
-		}
-	}
-	return s.NewPrivateRecords(obj, keys), nil
+	return s.NewPrivateRecords(rawS3(shared), keys), nil
 }

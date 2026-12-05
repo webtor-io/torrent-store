@@ -46,6 +46,25 @@ import (
 //	                                          on a private torrent the infoHash
 //	                                          arm runs before the record is read
 //
+// A link id (links.Is, in any case) has its own rows; links.go runs them
+// (gateLink). Every arm there is hard: a link is never served on an
+// unanswered check.
+//
+//	RPC on a link id  arms                         why
+//	PushLink          id, fp, sk, fph, past        refuse at ingest; a new version
+//	                  versions of sk, stoplist,    of a banned address stays closed
+//	                  host
+//	PullLink, Files   id (before the read), fp,    the reads that serve a link;
+//	                  sk, fph, stoplist, host      Files is its one-file manifest
+//	Touch             no                           refreshes storage TTL, as for a
+//	                                               torrent; serving is gated by
+//	                                               the reads
+//	Pull,             link_class before any arm    a link id is no torrent; the
+//	Fingerprint                                    seeder reads PermissionDenied
+//	                                               and does not go to Vault
+//
+// id and fp go in one Check, sk and fph in another (Abuse.Link).
+//
 // Covered by TestAbuseGateMatrix — an RPC dropping out of its row turns a
 // test red, not an audit finding.
 

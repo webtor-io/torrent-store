@@ -96,3 +96,9 @@ func TestBadgerCloseUnderLoad(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// The link start line reads the TTL of the last tier through ss.Expirer.
+var (
+	_ ss.Expirer = (*Badger)(nil)
+	_ ss.Expirer = (*Redis)(nil)
+)

@@ -26,6 +26,9 @@ const (
 	TorrentStore_Fingerprint_FullMethodName                = "/TorrentStore/Fingerprint"
 	TorrentStore_ListPrivateRecords_FullMethodName         = "/TorrentStore/ListPrivateRecords"
 	TorrentStore_DeletePrivateRecordsByUser_FullMethodName = "/TorrentStore/DeletePrivateRecordsByUser"
+	TorrentStore_PushLink_FullMethodName                   = "/TorrentStore/PushLink"
+	TorrentStore_PullLink_FullMethodName                   = "/TorrentStore/PullLink"
+	TorrentStore_LookupLinks_FullMethodName                = "/TorrentStore/LookupLinks"
 )
 
 // TorrentStoreClient is the client API for TorrentStore service.
@@ -56,6 +59,15 @@ type TorrentStoreClient interface {
 	ListPrivateRecords(ctx context.Context, in *ListPrivateRecordsRequest, opts ...grpc.CallOption) (*ListPrivateRecordsReply, error)
 	// DeletePrivateRecordsByUser deletes every record of uid.
 	DeletePrivateRecordsByUser(ctx context.Context, in *DeletePrivateRecordsByUserRequest, opts ...grpc.CallOption) (*DeletePrivateRecordsReply, error)
+	// PushLink stores a link descriptor (links.Descriptor, canonical JSON) under
+	// its ID after the gates. The first record of an ID is the last: other bytes
+	// are ALREADY_EXISTS. Refusals: PERMISSION_DENIED (ban, stoplist; a denied
+	// host with ErrorInfo reason host_denied), INVALID_ARGUMENT, UNAVAILABLE.
+	PushLink(ctx context.Context, in *PushLinkRequest, opts ...grpc.CallOption) (*PushLinkReply, error)
+	// PullLink returns the descriptor of a link ID after the same gates.
+	PullLink(ctx context.Context, in *PullLinkRequest, opts ...grpc.CallOption) (*PullLinkReply, error)
+	// LookupLinks lists the IDs stored under a source key; UNAVAILABLE without S3.
+	LookupLinks(ctx context.Context, in *LookupLinksRequest, opts ...grpc.CallOption) (*LookupLinksReply, error)
 }
 
 type torrentStoreClient struct {
@@ -136,6 +148,36 @@ func (c *torrentStoreClient) DeletePrivateRecordsByUser(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *torrentStoreClient) PushLink(ctx context.Context, in *PushLinkRequest, opts ...grpc.CallOption) (*PushLinkReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PushLinkReply)
+	err := c.cc.Invoke(ctx, TorrentStore_PushLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *torrentStoreClient) PullLink(ctx context.Context, in *PullLinkRequest, opts ...grpc.CallOption) (*PullLinkReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PullLinkReply)
+	err := c.cc.Invoke(ctx, TorrentStore_PullLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *torrentStoreClient) LookupLinks(ctx context.Context, in *LookupLinksRequest, opts ...grpc.CallOption) (*LookupLinksReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LookupLinksReply)
+	err := c.cc.Invoke(ctx, TorrentStore_LookupLinks_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TorrentStoreServer is the server API for TorrentStore service.
 // All implementations must embed UnimplementedTorrentStoreServer
 // for forward compatibility.
@@ -164,6 +206,15 @@ type TorrentStoreServer interface {
 	ListPrivateRecords(context.Context, *ListPrivateRecordsRequest) (*ListPrivateRecordsReply, error)
 	// DeletePrivateRecordsByUser deletes every record of uid.
 	DeletePrivateRecordsByUser(context.Context, *DeletePrivateRecordsByUserRequest) (*DeletePrivateRecordsReply, error)
+	// PushLink stores a link descriptor (links.Descriptor, canonical JSON) under
+	// its ID after the gates. The first record of an ID is the last: other bytes
+	// are ALREADY_EXISTS. Refusals: PERMISSION_DENIED (ban, stoplist; a denied
+	// host with ErrorInfo reason host_denied), INVALID_ARGUMENT, UNAVAILABLE.
+	PushLink(context.Context, *PushLinkRequest) (*PushLinkReply, error)
+	// PullLink returns the descriptor of a link ID after the same gates.
+	PullLink(context.Context, *PullLinkRequest) (*PullLinkReply, error)
+	// LookupLinks lists the IDs stored under a source key; UNAVAILABLE without S3.
+	LookupLinks(context.Context, *LookupLinksRequest) (*LookupLinksReply, error)
 	mustEmbedUnimplementedTorrentStoreServer()
 }
 
@@ -194,6 +245,15 @@ func (UnimplementedTorrentStoreServer) ListPrivateRecords(context.Context, *List
 }
 func (UnimplementedTorrentStoreServer) DeletePrivateRecordsByUser(context.Context, *DeletePrivateRecordsByUserRequest) (*DeletePrivateRecordsReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeletePrivateRecordsByUser not implemented")
+}
+func (UnimplementedTorrentStoreServer) PushLink(context.Context, *PushLinkRequest) (*PushLinkReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method PushLink not implemented")
+}
+func (UnimplementedTorrentStoreServer) PullLink(context.Context, *PullLinkRequest) (*PullLinkReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method PullLink not implemented")
+}
+func (UnimplementedTorrentStoreServer) LookupLinks(context.Context, *LookupLinksRequest) (*LookupLinksReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method LookupLinks not implemented")
 }
 func (UnimplementedTorrentStoreServer) mustEmbedUnimplementedTorrentStoreServer() {}
 func (UnimplementedTorrentStoreServer) testEmbeddedByValue()                      {}
@@ -342,6 +402,60 @@ func _TorrentStore_DeletePrivateRecordsByUser_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TorrentStore_PushLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PushLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TorrentStoreServer).PushLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TorrentStore_PushLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TorrentStoreServer).PushLink(ctx, req.(*PushLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TorrentStore_PullLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PullLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TorrentStoreServer).PullLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TorrentStore_PullLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TorrentStoreServer).PullLink(ctx, req.(*PullLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TorrentStore_LookupLinks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupLinksRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TorrentStoreServer).LookupLinks(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TorrentStore_LookupLinks_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TorrentStoreServer).LookupLinks(ctx, req.(*LookupLinksRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TorrentStore_ServiceDesc is the grpc.ServiceDesc for TorrentStore service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -376,6 +490,18 @@ var TorrentStore_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeletePrivateRecordsByUser",
 			Handler:    _TorrentStore_DeletePrivateRecordsByUser_Handler,
+		},
+		{
+			MethodName: "PushLink",
+			Handler:    _TorrentStore_PushLink_Handler,
+		},
+		{
+			MethodName: "PullLink",
+			Handler:    _TorrentStore_PullLink_Handler,
+		},
+		{
+			MethodName: "LookupLinks",
+			Handler:    _TorrentStore_LookupLinks_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
