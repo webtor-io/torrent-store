@@ -152,7 +152,9 @@ kubectl -n webtor exec deploy/torrent-store -- /server link rm --id <ID>
   port: the public one holds a form notice until the reporter confirms it and
   ignores `--actor`. `--kind` is required there (REQUIRE_KIND); a rightholder's
   complaint is `copyright`. `--actor` is one of abuse-store's ACTORS (`owner`,
-  `claude-code`, …). Each push mails support once.
+  `claude-code`, …). Each push mails support once. The abuse-store checkout
+  must be at origin/main e1ab525 or later: `git pull` first, an older one may
+  lack `--kind`, `--actor` or `--extra-hash`.
 
   ```
   kubectl -n webtor port-forward deploy/abuse-store 50052:50052 &
