@@ -3,6 +3,7 @@ package links
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -18,8 +19,9 @@ const DenyReload = 30 * time.Second
 // DenyFile is the file of hosts whose links are refused (key LINK_DENY_HOSTS
 // of ConfigMap links), read again every DenyReload, so an edit applies
 // without a restart. Entries are split by commas or white space; "*" denies
-// every host, an entry with "/" or ":" is ignored (logged), any other entry
-// denies its Site.
+// every host, an IP literal (bare or in brackets) denies that address, any
+// other entry with "/" or ":" is ignored (logged), any other entry denies its
+// Site.
 type DenyFile struct {
 	path string
 	now  func() time.Time
@@ -60,15 +62,25 @@ func (f *DenyFile) Denies(host string) bool {
 		f.loaded, f.at = true, now
 		f.load()
 	}
-	return f.all || f.sites[Site(host)]
+	return f.all || f.sites[denyKey(host)]
+}
+
+// denyKey is the Site of host, or the canonical form of an IP literal, bare or
+// in brackets, so that "2001:DB8:0::1" and "[2001:db8::1]" match.
+func denyKey(host string) string {
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return ip.String()
+	}
+	return Site(host)
 }
 
 // load reads the file. A missing file is an empty list: a key removed from
 // the ConfigMap lifts the denial. Any other error keeps the list read before:
 // a broken volume must not lift it. Reads come once per DenyReload, so the
 // warning does too. Info lines come only on a change: the file goes missing,
-// comes back, or reads other than before. An entry with "/" or ":" is a URL or
-// host:port, which matches no Site: it is ignored, and said so.
+// comes back, or reads other than before. An entry with "/" or ":" that is not
+// an IP literal is a URL or host:port, which matches no Site: it is ignored,
+// and said so.
 func (f *DenyFile) load() {
 	b, err := os.ReadFile(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -97,6 +109,8 @@ func (f *DenyFile) load() {
 		switch {
 		case e == "*":
 			f.all = true
+		case net.ParseIP(strings.Trim(e, "[]")) != nil:
+			f.sites[denyKey(e)] = true
 		case strings.ContainsAny(e, "/:"):
 			ignored++
 			log.WithField("entry", e).Info("link deny hosts: entry ignored, a host name is expected, not a URL or host:port")

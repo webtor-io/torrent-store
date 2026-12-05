@@ -153,3 +153,28 @@ func TestDenyFileLogs(t *testing.T) {
 	step("gone", "is missing")
 	step("still gone")
 }
+
+// R5: an IP literal entry, bare or in brackets, denies that address in any
+// spelling; host:port stays ignored.
+func TestDenyFileIP(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "LINK_DENY_HOSTS")
+	for _, c := range []struct {
+		entry, host string
+		want        bool
+	}{
+		{"2001:db8::1", "2001:db8::1", true},
+		{"[2001:db8::1]", "2001:db8::1", true},
+		{"2001:db8::1", "2001:DB8:0::1", true},
+		{"2001:db8::1", "2001:db8::2", false},
+		{"203.0.113.5", "203.0.113.5", true},
+		{"203.0.113.5", "::ffff:203.0.113.5", true},
+		{"example.org:8080", "example.org", false},
+	} {
+		if err := os.WriteFile(path, []byte(c.entry), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := NewDenyFile(path, nil).Denies(c.host); got != c.want {
+			t.Errorf("entry %q: Denies(%q) = %v, want %v", c.entry, c.host, got, c.want)
+		}
+	}
+}
