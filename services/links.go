@@ -316,7 +316,8 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 // bans of id with fp and of sk with fph; with past, of every past version of
 // sk, refused as banned past maxLinkVersions (a new version of a banned
 // address stays closed); then
-// the stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
+// the stoplist on the name and, for a clip, the description; then
+// LINK_DENY_HOSTS on the host. One verdict is
 // counted, none when the versions could not be listed.
 func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
 	outcome := linkAllowed
@@ -357,7 +358,7 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		}
 	}
 	if s.sl != nil {
-		if cr := s.sl.checkData([]string{d.Name}); cr.Found {
+		if cr := s.sl.checkData([]string{d.Name, d.Desc}); cr.Found {
 			outcome = linkStoplist
 			hLog.WithField("rule", ruleLabel(cr)).Warn("link found in stoplist")
 			return status.Errorf(codes.PermissionDenied, "found in stoplist id=%s", id)

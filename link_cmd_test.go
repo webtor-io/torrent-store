@@ -82,6 +82,21 @@ func putLink(t *testing.T, b *memBucket, src, etag string) (string, *links.Descr
 	}
 	d := &links.Descriptor{V: 1, K: links.KindDirect, SK: links.SourceKey(norm), Src: norm, Size: 1000,
 		Type: "video/mp4", Name: "b.mp4", ETag: etag, FP: cmdFP}
+	return put(t, b, d), d
+}
+
+// putClip stores a self-consistent clip of plat "example" at page with key,
+// fmt "http-720p", and its marker, and returns its id.
+func putClip(t *testing.T, b *memBucket, page, key string) string {
+	t.Helper()
+	return put(t, b, &links.Descriptor{V: 1, K: links.KindClip, SK: links.ClipKey("example", key, 0), Plat: "example",
+		Key: key, Page: page, Fmt: "http-720p", Size: 1000, Type: "video/mp4", Name: "b.mp4", Desc: "a post",
+		ETag: `"v1"`, FP: cmdFP})
+}
+
+// put stores d and its marker and returns its id.
+func put(t *testing.T, b *memBucket, d *links.Descriptor) string {
+	t.Helper()
 	raw, err := links.Encode(d)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +104,7 @@ func putLink(t *testing.T, b *memBucket, src, etag string) (string, *links.Descr
 	id := d.ID()
 	b.objs[s.LinkKey(id)] = raw
 	b.objs["link-src/"+d.SK+"/"+id] = nil
-	return id, d
+	return id
 }
 
 func newTool(b *memBucket, c linkCache) (*linkTool, *bytes.Buffer) {
@@ -97,9 +112,9 @@ func newTool(b *memBucket, c linkCache) (*linkTool, *bytes.Buffer) {
 	return &linkTool{obj: b, redis: c, out: &out}, &out
 }
 
-func TestLinkInfo(t *testing.T) {
-	b := &memBucket{objs: map[string][]byte{}}
-	id, _ := putLink(t, b, cmdSrc, `"v1"`)
+// infoOf runs link info on id and returns its JSON decoded and as printed.
+func infoOf(t *testing.T, b *memBucket, id string) (map[string]any, string) {
+	t.Helper()
 	l, out := newTool(b, nil)
 	if err := l.info(context.Background(), id); err != nil {
 		t.Fatal(err)
@@ -108,9 +123,16 @@ func TestLinkInfo(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
+	return got, out.String()
+}
+
+func TestLinkInfo(t *testing.T) {
+	b := &memBucket{objs: map[string][]byte{}}
+	id, _ := putLink(t, b, cmdSrc, `"v1"`)
+	got, printed := infoOf(t, b, id)
 	fph := links.HostFP(cmdFP, "example.org")
 	for k, want := range map[string]any{"fp": cmdFP, "fph": fph, "site": "example.org", "host": "files.example.org",
-		"strong": true, "secure": true, "verify": "ok", "id": id} {
+		"strong": true, "secure": true, "verify": "ok", "id": id, "plat": nil, "fmt": nil} {
 		if got[k] != want {
 			t.Errorf("%s = %v, want %v", k, got[k], want)
 		}
@@ -119,16 +141,36 @@ func TestLinkInfo(t *testing.T) {
 		t.Error("fp equals fph")
 	}
 	for _, bad := range []string{"secret-path", "secret-query", `"src"`} {
-		if strings.Contains(out.String(), bad) {
+		if strings.Contains(printed, bad) {
 			t.Errorf("output carries %q", bad)
 		}
 	}
+	l, _ := newTool(b, nil)
 	if err := l.info(context.Background(), links.Prefix+strings.Repeat("0", 40-len(links.Prefix))); err == nil {
 		t.Error("unknown id: no error")
 	}
 	b.ops = nil
 	if err := l.info(context.Background(), strings.Repeat("a", 40)); err == nil || len(b.ops) != 0 {
 		t.Errorf("torrent hash: err=%v ops=%v", err, b.ops)
+	}
+}
+
+// info of a clip names its platform and format; its host and site are its
+// page's, and neither the page nor the key nor the description is printed.
+func TestLinkInfoClip(t *testing.T) {
+	b := &memBucket{objs: map[string][]byte{}}
+	id := putClip(t, b, "https://video.example.org/p/secret-key", "secret-key")
+	got, printed := infoOf(t, b, id)
+	for k, want := range map[string]any{"kind": "clip", "plat": "example", "fmt": "http-720p", "host": "video.example.org",
+		"site": "example.org", "secure": true, "verify": "ok", "fph": links.HostFP(cmdFP, "example.org")} {
+		if got[k] != want {
+			t.Errorf("%s = %v, want %v", k, got[k], want)
+		}
+	}
+	for _, bad := range []string{"secret-key", `"page":`, `"key":`, `"desc":`} {
+		if strings.Contains(printed, bad) {
+			t.Errorf("output carries %q", bad)
+		}
 	}
 }
 

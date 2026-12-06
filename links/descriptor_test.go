@@ -277,6 +277,8 @@ func TestVerifyClip(t *testing.T) {
 		{"desc nul", "desc", func(d *Descriptor) { d.Desc = "a\x00b" }},
 		{"desc long", "desc", func(d *Descriptor) { d.Desc = strings.Repeat("я", 301) }},
 		{"desc not utf8", "desc", func(d *Descriptor) { d.Desc = "\xff" }},
+		{"desc bidi override", "desc", func(d *Descriptor) { d.Desc = "a‮b" }},
+		{"desc zero width", "desc", func(d *Descriptor) { d.Desc = "a​b" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := clipA()
@@ -291,6 +293,7 @@ func TestVerifyClip(t *testing.T) {
 		{"key of 128 bytes with slashes", rekey(func(d *Descriptor) { d.Key = strings.Repeat("a/", 64) })},
 		{"item 19", rekey(func(d *Descriptor) { d.Item = MaxClipItems - 1 })},
 		{"desc of 300 runes", func(d *Descriptor) { d.Desc = strings.Repeat("я", 300) }},
+		{"desc with a newline and slashes", func(d *Descriptor) { d.Desc = "line/1\nline\\2" }},
 		{"fmt of 64 characters", func(d *Descriptor) { d.Fmt = strings.Repeat("Az09._:-", 8) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

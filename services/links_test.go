@@ -52,6 +52,18 @@ func direct(t *testing.T, src, etag, fp string) (id string, raw []byte, d *links
 	return d.ID(), encode(t, d), d
 }
 
+// clipOf is a valid clip of plat "example": key at page, item 0, fmt
+// "http-720p", name "Launch.mp4", video/mp4, 12582912 bytes, etag and fp given.
+func clipOf(t *testing.T, page, key, etag, fp string) (id string, raw []byte, d *links.Descriptor) {
+	t.Helper()
+	d = &links.Descriptor{V: 1, K: links.KindClip, SK: links.ClipKey("example", key, 0), Plat: "example", Key: key,
+		Page: page, Fmt: "http-720p", Size: 12582912, Type: "video/mp4", Name: "Launch.mp4", ETag: etag, FP: fp}
+	if err := links.Verify(d.ID(), d); err != nil {
+		t.Fatal(err)
+	}
+	return d.ID(), encode(t, d), d
+}
+
 func encode(t *testing.T, d *links.Descriptor) []byte {
 	t.Helper()
 	b, err := links.Encode(d)
@@ -233,6 +245,28 @@ func TestLinkGates(t *testing.T) {
 		srv.sl = mustStoplist(t, noExceptFixture)
 		_, err := pullLink(srv, id)
 		refused(t, id, err)
+	})
+	t.Run("stoplist on a clip's desc", func(t *testing.T) {
+		cid, _, c := clipOf(t, "https://video.example.org/p/abc123", "abc123", etag1, fpF)
+		for _, m := range []struct {
+			desc, name string
+			stop       bool
+		}{
+			{"foo bar", "Launch.mp4", true},
+			{"a post", "foo bar.mp4", true},
+			{"a post", "Launch.mp4", false},
+		} {
+			srv, _, _, _ := linkServer(t)
+			srv.sl = mustStoplist(t, noExceptFixture)
+			v := *c
+			v.Desc, v.Name = m.desc, m.name
+			_, err := pushLink(srv, encode(t, &v))
+			if m.stop {
+				refused(t, cid, err)
+			} else if err != nil {
+				t.Fatalf("desc %q, name %q: %v", m.desc, m.name, err)
+			}
+		}
 	})
 	t.Run("abuse down", func(t *testing.T) {
 		srv, _, _, a := linkServer(t)
@@ -557,7 +591,38 @@ func TestLinkLogsCarryNoAddress(t *testing.T) {
 	note(srv.LookupLinks(ctx, &pb.LookupLinksRequest{SourceKey: d.SK}))
 
 	OK, AE, PD, UK := codes.OK, codes.AlreadyExists, codes.PermissionDenied, codes.Unknown
-	want := []codes.Code{OK, OK, AE, OK, PD, PD, UK, OK}
+	noLeak(t, hook, errs, []codes.Code{OK, OK, AE, OK, PD, PD, UK, OK}, "files.example.org", "secret-path", "secret-query")
+}
+
+// The clip's page and key reach no log line and no status text either.
+func TestClipLogsCarryNoPage(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	srv, _, _, a := linkServer(t)
+	id, raw, d := clipOf(t, "https://video.example.org/p/secret-key", "secret-key", etag1, fpF)
+	stopped := *d
+	stopped.Desc = "foo bar"
+
+	var errs []error
+	note := func(_ any, err error) { errs = append(errs, err) }
+	note(pushLink(srv, raw)) // created
+	note(pushLink(srv, raw)) // existing
+	note(srv.Files(ctx, &pb.FilesRequest{InfoHash: id}))
+	note(pullLink(srv, id)) // allowed
+	srv.sl = mustStoplist(t, noExceptFixture)
+	note(pushLink(srv, encode(t, &stopped))) // stoplist on desc
+	srv.sl = nil
+	a.byHash[d.SK] = true
+	note(pullLink(srv, id)) // banned
+
+	OK, PD := codes.OK, codes.PermissionDenied
+	noLeak(t, hook, errs, []codes.Code{OK, OK, OK, OK, PD, PD}, "secret-key", "video.example.org")
+}
+
+// noLeak fails t unless errs carry the codes want and no log line in hook, no
+// field of one and no status text in errs contains any of leaks.
+func noLeak(t *testing.T, hook *logtest.Hook, errs []error, want []codes.Code, leaks ...string) {
+	t.Helper()
 	if len(errs) != len(want) {
 		t.Fatalf("%d calls, want %d", len(errs), len(want))
 	}
@@ -583,7 +648,7 @@ func TestLinkLogsCarryNoAddress(t *testing.T) {
 		t.Fatal("no log line reached the hook")
 	}
 	for _, s := range texts {
-		for _, f := range []string{"files.example.org", "secret-path", "secret-query"} {
+		for _, f := range leaks {
 			if strings.Contains(s, f) {
 				t.Fatalf("%q leaks %q", s, f)
 			}
@@ -673,6 +738,48 @@ func TestFilesOfLink(t *testing.T) {
 	wantRefusal(t, err, codes.PermissionDenied, "")
 }
 
+// A clip is stored and gated as a direct link; its host, site and fph are its
+// page's, and the post pasted from another site of the platform is the same ID.
+func TestClipLink(t *testing.T) {
+	srv, tier, obj, a := linkServer(t)
+	id, raw, d := clipOf(t, "https://video.example.org/p/abc123", "abc123", etag1, fpF)
+	r, err := pushLink(srv, raw)
+	if err != nil || r.GetId() != id || r.GetOutcome() != "created" {
+		t.Fatalf("PushLink: %v, %v; want %s created", r, err, id)
+	}
+	if _, err = obj.GetObject(ctx, "link-src/"+d.SK+"/"+id); err != nil {
+		t.Fatalf("marker: %v", err)
+	}
+	fph := links.HostFP(fpF, "example.org")
+	want := &pb.FilesReply{
+		Name:    "Launch.mp4",
+		Files:   []*pb.FileInfo{{Path: []string{"Launch.mp4"}, Length: 12582912}},
+		Private: proto.Bool(false),
+		Link:    &pb.LinkInfo{Kind: "clip", Host: "video.example.org", Fp: fpF, Fph: fph, Secure: true, Strong: true},
+	}
+	if f, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: id}); err != nil || !proto.Equal(f, want) {
+		t.Fatalf("Files: %v, %v; want %v", f, err, want)
+	}
+	if !slices.ContainsFunc(a.links, func(q linkQuery) bool { return q.h == d.SK && bytes.Equal(q.fp, hexDecode(t, fph)) }) {
+		t.Fatalf("no check {sk, fph of the page's site} among %v", a.links)
+	}
+
+	other := *d
+	other.Page = "https://example.net/p/abc123"
+	if other.ID() != id {
+		t.Fatalf("another site: ID %s, want %s", other.ID(), id)
+	}
+	_, err = pushLink(srv, encode(t, &other))
+	wantRefusal(t, err, codes.AlreadyExists, "")
+	if !bytes.Equal(tier.torrents[LinkKey(id)], raw) {
+		t.Fatal("the first record was overwritten")
+	}
+
+	a.byDigest[fph] = true
+	_, err = pullLink(srv, id)
+	wantRefusal(t, err, codes.PermissionDenied, "")
+}
+
 func TestTouchOfLink(t *testing.T) {
 	srv, _, _, a := linkServer(t)
 	id, raw, _ := direct(t, srcA, etag1, fpF)
@@ -707,6 +814,10 @@ func TestLinkDenyHosts(t *testing.T) {
 	_, raw, _ := direct(t, "https://cdn.example.org/a/b.mp4", etag1, fpF)
 	_, err := pushLink(srv, raw)
 	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
+	// A clip's host is its page's.
+	_, craw, _ := clipOf(t, "https://video.example.org/p/abc123", "abc123", etag1, fpF)
+	_, err = pushLink(srv, craw)
+	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
 	if _, err = pullLink(srv, nid); err != nil {
 		t.Fatalf("PullLink of another host: %v", err)
 	}
@@ -720,8 +831,8 @@ func TestLinkDenyHosts(t *testing.T) {
 	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
 	_, err = srv.Files(ctx, &pb.FilesRequest{InfoHash: nid})
 	wantRefusal(t, err, codes.PermissionDenied, reasonHostDenied)
-	if d := denied() - before; d != 3 {
-		t.Fatalf("host_denied moved by %v, want 3", d)
+	if d := denied() - before; d != 4 {
+		t.Fatalf("host_denied moved by %v, want 4", d)
 	}
 }
 

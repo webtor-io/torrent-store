@@ -127,8 +127,13 @@ kubectl -n webtor exec -it deploy/torrent-store -- env GOMEMLIMIT=256MiB /server
 
 ## Links
 
-A link is a media file behind an address. Its record is `link/<ID>` (the
-canonical descriptor JSON) in every tier, and S3 also holds a marker
+A link is a media file behind an address (`direct`) or a clip of a platform's
+post (`clip`): its source key comes from the platform name, the media key and
+the position in the post, and its host, site and `fph` are those of the post
+page. `info` of a clip prints `plat` and `fmt`, never its key or page.
+
+The record of a link is `link/<ID>` (the canonical descriptor JSON) in every
+tier, and S3 also holds a marker
 `link-src/<sk>/<ID>` per version of an address (`sk` is the source key). Three
 operator commands read and clear them, past every ban gate, and never print the
 address, only its host and site:

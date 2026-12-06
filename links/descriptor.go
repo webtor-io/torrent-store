@@ -160,7 +160,7 @@ func Verify(id string, d *Descriptor) error {
 		check{Validator(d.ETag, d.MTime) != "", "validator"},
 		check{lowerHex(d.FP, 64), "fp"},
 		check{d.CC == nil || d.CC.MaxAge >= 0, "cc"},
-		check{utf8.ValidString(d.Desc) && utf8.RuneCountInString(d.Desc) <= 300 && strings.IndexByte(d.Desc, 0) < 0, "desc"},
+		check{descOK(d.Desc), "desc"},
 		check{id == d.ID(), "id"},
 	)
 	for _, c := range cs {
@@ -185,18 +185,29 @@ func keyOK(key string) bool {
 	return true
 }
 
-// nameOK: 1–255 bytes of UTF-8, no path separators, control characters,
-// format characters (Cf: bidi overrides such as U+202E, which make
-// "a<U+202E>exe.mp4" display as "a4pm.exe"; zero-width U+200B) or line and
-// paragraph separators (Zl, Zp);
-// ends with "."+ext and has something before it. The name source (m2t
-// mediaName) strips these before the descriptor is built, so an honest file
-// never hits this refusal.
+// hidden: control characters, format characters (Cf: bidi overrides such as
+// U+202E, which make "a<U+202E>exe.mp4" display as "a4pm.exe"; zero-width
+// U+200B) and line and paragraph separators (Zl, Zp).
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// nameOK: 1–255 bytes of UTF-8, no path separators and nothing hidden; ends
+// with "."+ext and has something before it. The name source (m2t mediaName)
+// strips these before the descriptor is built, so an honest file never hits
+// this refusal.
 func nameOK(name, ext string) bool {
 	suffix := "." + ext
-	bad := func(r rune) bool {
-		return r == '/' || r == '\\' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
-	}
+	bad := func(r rune) bool { return r == '/' || r == '\\' || hidden(r) }
 	return len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsFunc(name, bad) &&
 		strings.HasSuffix(name, suffix) && len(name) > len(suffix)
+}
+
+// descOK: at most 300 runes of UTF-8 with nothing hidden but '\n' (NUL is a
+// control character). The resolver has to drop the rest from a post's
+// description before it builds the descriptor, or its own Verify answers
+// broken.
+func descOK(desc string) bool {
+	return utf8.ValidString(desc) && utf8.RuneCountInString(desc) <= 300 &&
+		!strings.ContainsFunc(desc, func(r rune) bool { return r != '\n' && hidden(r) })
 }

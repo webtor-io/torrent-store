@@ -123,13 +123,18 @@ func (l *linkTool) info(ctx context.Context, id string) error {
 	if err := links.Verify(id, d); err != nil {
 		verify = err.Error()
 	}
-	return l.print(map[string]any{
+	m := map[string]any{
 		"id": id, "kind": d.K, "sk": d.SK, "host": d.Host(), "site": links.Site(d.Host()),
 		"size": d.Size, "type": d.Type, "name": d.Name, "etag": d.ETag, "mtime": d.MTime,
 		"strong": links.Strong(d.ETag), "secure": d.Secure(),
 		// fp is for the operator's session; fph is what automated bans key on.
 		"fp": d.FP, "fph": d.HostFP(), "verify": verify,
-	})
+	}
+	// A clip's key and page are its address and stay out, as src does.
+	if d.K == links.KindClip {
+		m["plat"], m["fmt"] = d.Plat, d.Fmt
+	}
+	return l.print(m)
 }
 
 var skRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
