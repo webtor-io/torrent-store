@@ -127,8 +127,13 @@ kubectl -n webtor exec -it deploy/torrent-store -- env GOMEMLIMIT=256MiB /server
 
 ## Links
 
-A link is a media file behind an address. Its record is `link/<ID>` (the
-canonical descriptor JSON) in every tier, and S3 also holds a marker
+A link is a media file behind an address (`direct`) or a clip of a platform's
+post (`clip`): its source key comes from the platform name, the media key and
+the position in the post, and its host, site and `fph` are those of the post
+page. `info` of a clip prints `plat` and `fmt`, never its key or page.
+
+The record of a link is `link/<ID>` (the canonical descriptor JSON) in every
+tier, and S3 also holds a marker
 `link-src/<sk>/<ID>` per version of an address (`sk` is the source key). Three
 operator commands read and clear them, past every ban gate, and never print the
 address, only its host and site:
@@ -142,6 +147,12 @@ kubectl -n webtor exec deploy/torrent-store -- /server link rm --id <ID>
 - `info` prints `fp` and `fph`. `fph` is the ban key of automated channels (the
   content bound to its site); the bare `fp` is for the operator in a moderation
   session only.
+- `keys --url` finds the versions of a direct link only: a clip's `sk` does not
+  come from its post address, so `--url` of a post prints an empty list. For a
+  post address, insert it through rest-api (`POST /resource/`, with `?pick=`
+  for one of several clips; the same post gives the same ID), take `sk` from
+  `link info --id <ID>` and run `link keys --sk <sk>`. A post is banned by ID
+  and `fph`.
 - `rm` deletes the record from S3 and Redis and prints `"s3":"deleted"`, or
   `"s3":"absent"` when S3 holds no record of the ID (a mistyped ID). The marker
   stays, so the ID remains a version of its `sk`. Badger copies on the pods

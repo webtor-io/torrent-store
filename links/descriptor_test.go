@@ -143,7 +143,8 @@ func TestVerify(t *testing.T) {
 		{"fp short", "fp", func(d *Descriptor) { d.FP = fpABC[:63] }},
 		{"size", "size", func(d *Descriptor) { d.Size = 0 }},
 		{"version", "v", func(d *Descriptor) { d.V = 2 }},
-		{"kind", "k", func(d *Descriptor) { d.K = "clip" }},
+		{"kind", "k", func(d *Descriptor) { d.K = "build" }},
+		{"direct as clip", "src", func(d *Descriptor) { d.K = KindClip }},
 		{"cc", "cc", func(d *Descriptor) { d.CC = &CacheControl{MaxAge: -1} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,4 +176,153 @@ func TestVerify(t *testing.T) {
 			t.Errorf("Verify = %v, ID = %s; want nil and an ID from mtime", err, d.ID())
 		}
 	})
+}
+
+// clipA and clipB are the descriptors of the clip vectors A and B
+// (TestClipKeyVector).
+func clipA() *Descriptor {
+	return &Descriptor{V: 1, K: KindClip, SK: skClipA, Plat: "example", Key: "abc123", Page: pageA, Fmt: "http-720p",
+		Size: 12582912, Type: "video/mp4", Name: "Launch.mp4", ETag: `"5f3a"`, FP: fpABC}
+}
+
+func clipB() *Descriptor {
+	return &Descriptor{V: 1, K: KindClip, SK: skClipB, Plat: "example", Key: "c1/42", Item: 2, Page: "https://example.net/c1/42",
+		Fmt: "hd", Size: 734003, Type: "video/mp4", Name: "c1 42.mp4", Desc: "a post", MTime: "Tue, 03 Nov 2026 10:00:00 GMT", FP: fpABC}
+}
+
+const canonClipA = `{"v":1,"k":"clip","sk":"8807970d6046f5f17e315c31eb29343685980bb2","plat":"example","key":"abc123","page":"https://video.example.org/p/abc123","fmt":"http-720p","size":12582912,"type":"video/mp4","name":"Launch.mp4","etag":"\"5f3a\"","fp":"53dff1494e925cbbd0fde98aa217f8f217611de69253f53d6fc9a488e25a765a"}`
+const canonClipB = `{"v":1,"k":"clip","sk":"d1ae0d4a65da7773fd800cb220678c55093d333d","plat":"example","key":"c1/42","item":2,"page":"https://example.net/c1/42","fmt":"hd","size":734003,"type":"video/mp4","name":"c1 42.mp4","desc":"a post","mtime":"Tue, 03 Nov 2026 10:00:00 GMT","fp":"53dff1494e925cbbd0fde98aa217f8f217611de69253f53d6fc9a488e25a765a"}`
+
+// invalidOn fails t unless err is ErrInvalid naming field and nothing else.
+func invalidOn(t *testing.T, err error, field string) {
+	t.Helper()
+	if !errors.Is(err, ErrInvalid) || err.Error() != ErrInvalid.Error()+": "+field {
+		t.Errorf("Verify = %v, want ErrInvalid on %s", err, field)
+	}
+}
+
+func TestClipCanonical(t *testing.T) {
+	for _, c := range []struct {
+		d         *Descriptor
+		canon, id string
+	}{{clipA(), canonClipA, idClipA}, {clipB(), canonClipB, idClipB}} {
+		if b := encode(t, c.d); string(b) != c.canon {
+			t.Errorf("Encode =\n%s\nwant\n%s", b, c.canon)
+		}
+		if d, err := Parse([]byte(c.canon)); err != nil || !reflect.DeepEqual(d, c.d) {
+			t.Errorf("Parse(%s) = %+v, %v", c.id, d, err)
+		}
+		if err := Verify(c.id, c.d); err != nil {
+			t.Errorf("Verify(%s) = %v", c.id, err)
+		}
+	}
+	// Bytes the store wrote before clips come back byte for byte.
+	if d, err := Parse([]byte(canonA)); err != nil || string(encode(t, d)) != canonA {
+		t.Errorf("Encode(Parse(canonA)) is not canonA: %v", err)
+	}
+	a := clipA()
+	if a.Origin() != pageA || a.Host() != "video.example.org" || !a.Secure() || a.HostFP() != fphClipA ||
+		a.VersionKey() != vkClipA || a.ID() != idClipA {
+		t.Errorf("clipA: Origin, Host, Secure, HostFP, VersionKey, ID = %s, %s, %v, %s, %s, %s",
+			a.Origin(), a.Host(), a.Secure(), a.HostFP(), a.VersionKey(), a.ID())
+	}
+	if d := descA(); d.Origin() != srcA || d.VersionKey() != vkA {
+		t.Errorf("descA: Origin, VersionKey = %s, %s", d.Origin(), d.VersionKey())
+	}
+	// The host is not in the ID: the post on another site of the platform is
+	// the same link, and its fph is of that site.
+	a.Page = "https://example.net/p/abc123"
+	if a.ID() != idClipA || a.HostFP() != HostFP(fpABC, "example.net") {
+		t.Errorf("another site: ID, HostFP = %s, %s", a.ID(), a.HostFP())
+	}
+	// Item 0 is not written, so a written 0 is not canonical.
+	b := strings.Replace(canonClipA, `"key":"abc123",`, `"key":"abc123","item":0,`, 1)
+	if _, err := Parse([]byte(b)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Parse(item 0) = %v, want ErrInvalid", err)
+	}
+}
+
+func TestVerifyClip(t *testing.T) {
+	// rekey rows recompute SK from the mutated plat, key and item, so the row
+	// fails on its own field and not on sk.
+	rekey := func(mut func(*Descriptor)) func(*Descriptor) {
+		return func(d *Descriptor) { mut(d); d.SK = ClipKey(d.Plat, d.Key, d.Item) }
+	}
+	for _, c := range []struct {
+		name, field string
+		mut         func(*Descriptor)
+	}{
+		{"src set", "src", func(d *Descriptor) { d.Src = srcA }},
+		{"plat case", "plat", rekey(func(d *Descriptor) { d.Plat = "Example" })},
+		{"plat leading hyphen", "plat", rekey(func(d *Descriptor) { d.Plat = "-x" })},
+		{"plat long", "plat", rekey(func(d *Descriptor) { d.Plat = strings.Repeat("a", 33) })},
+		{"key empty", "key", rekey(func(d *Descriptor) { d.Key = "" })},
+		{"key space", "key", rekey(func(d *Descriptor) { d.Key = "a b" })},
+		{"key non-ascii", "key", rekey(func(d *Descriptor) { d.Key = "ключ" })},
+		{"key del", "key", rekey(func(d *Descriptor) { d.Key = "a\x7fb" })},
+		{"key long", "key", rekey(func(d *Descriptor) { d.Key = strings.Repeat("a", 129) })},
+		{"item negative", "item", rekey(func(d *Descriptor) { d.Item = -1 })},
+		{"item 20", "item", rekey(func(d *Descriptor) { d.Item = MaxClipItems })},
+		{"page http", "page", func(d *Descriptor) { d.Page = "http://video.example.org/p/abc123" }},
+		{"page not normal", "page", func(d *Descriptor) { d.Page = "https://VIDEO.example.org/p/abc123" }},
+		{"page empty", "page", func(d *Descriptor) { d.Page = "" }},
+		{"fmt plus", "fmt", func(d *Descriptor) { d.Fmt = "137+140" }},
+		{"fmt empty", "fmt", func(d *Descriptor) { d.Fmt = "" }},
+		{"fmt long", "fmt", func(d *Descriptor) { d.Fmt = strings.Repeat("a", 65) }},
+		{"fmt slash", "fmt", func(d *Descriptor) { d.Fmt = "a/b" }},
+		{"foreign sk", "sk", func(d *Descriptor) { d.SK = ClipKey("example", "abc124", 0) }},
+		{"sk of the page", "sk", func(d *Descriptor) { d.SK = SourceKey(pageA) }},
+		{"name ext", "name", func(d *Descriptor) { d.Name = "Launch.mkv" }},
+		{"no validator", "validator", func(d *Descriptor) { d.ETag = "" }},
+		{"desc nul", "desc", func(d *Descriptor) { d.Desc = "a\x00b" }},
+		{"desc long", "desc", func(d *Descriptor) { d.Desc = strings.Repeat("я", 301) }},
+		{"desc not utf8", "desc", func(d *Descriptor) { d.Desc = "\xff" }},
+		{"desc bidi override", "desc", func(d *Descriptor) { d.Desc = "a\u202eb" }},
+		{"desc zero width", "desc", func(d *Descriptor) { d.Desc = "a\u200bb" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := clipA()
+			c.mut(d)
+			invalidOn(t, Verify(d.ID(), d), c.field)
+		})
+	}
+	for _, c := range []struct {
+		name string
+		mut  func(*Descriptor)
+	}{
+		{"key of 128 bytes with slashes", rekey(func(d *Descriptor) { d.Key = strings.Repeat("a/", 64) })},
+		{"item 19", rekey(func(d *Descriptor) { d.Item = MaxClipItems - 1 })},
+		{"desc of 300 runes", func(d *Descriptor) { d.Desc = strings.Repeat("я", 300) }},
+		{"desc with a newline and slashes", func(d *Descriptor) { d.Desc = "line/1\nline\\2" }},
+		{"fmt of 64 characters", func(d *Descriptor) { d.Fmt = strings.Repeat("Az09._:-", 8) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := clipA()
+			c.mut(d)
+			if err := Verify(d.ID(), d); err != nil {
+				t.Errorf("Verify = %v", err)
+			}
+		})
+	}
+	t.Run("other id", func(t *testing.T) { invalidOn(t, Verify(idClipB, clipA()), "id") })
+}
+
+func TestVerifyDirectHasNoClipFields(t *testing.T) {
+	for _, c := range []struct {
+		field string
+		mut   func(*Descriptor)
+	}{
+		{"plat", func(d *Descriptor) { d.Plat = "example" }},
+		{"key", func(d *Descriptor) { d.Key = "k" }},
+		{"item", func(d *Descriptor) { d.Item = 1 }},
+		{"page", func(d *Descriptor) { d.Page = pageA }},
+		{"fmt", func(d *Descriptor) { d.Fmt = "hd" }},
+		{"desc", func(d *Descriptor) { d.Desc = "a" }},
+	} {
+		t.Run(c.field, func(t *testing.T) {
+			d := descA()
+			c.mut(d)
+			invalidOn(t, Verify(d.ID(), d), c.field)
+		})
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -37,6 +38,12 @@ const (
 	Prefix = "a71016d62482"
 	// KindDirect is a descriptor of a file served by its address as is.
 	KindDirect = "direct"
+	// KindClip is a descriptor of a clip of a platform's post, read through
+	// link-resolver's locator.
+	KindClip = "clip"
+	// MaxClipItems is the most entries of a set offered to pick from; a set of
+	// more is a list, not a post.
+	MaxClipItems = 20
 	// Edge is how many bytes of each end of a file go into its fp.
 	Edge = 64 << 10
 	// MaxDescriptor is the largest descriptor accepted.
@@ -220,6 +227,21 @@ func removeDots(in string) string {
 func SourceKey(norm string) string {
 	h := sha1.Sum([]byte("u1\x00" + norm))
 	return hex.EncodeToString(h[:])
+}
+
+// ClipKey is the source key of a clip: sha1("p1\0" ‖ plat ‖ "\0" ‖ key ‖ "\0" ‖ item).
+// The host is not in it, so the post pasted from any site of the platform is
+// one link.
+func ClipKey(plat, key string, item int) string {
+	h := sha1.Sum([]byte("p1\x00" + plat + "\x00" + key + "\x00" + strconv.Itoa(item)))
+	return hex.EncodeToString(h[:])
+}
+
+var platRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ValidPlat reports whether name is a platform name: ^[a-z0-9][a-z0-9-]{0,31}$.
+func ValidPlat(name string) bool {
+	return platRe.MatchString(name)
 }
 
 // Site is the registrable domain (eTLD+1) of host, lower case, a non-ASCII

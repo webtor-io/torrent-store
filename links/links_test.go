@@ -76,6 +76,64 @@ func TestHostFP(t *testing.T) {
 	}
 }
 
+// Vectors A and B of a clip: a strong ETag; a Last-Modified, item 2 and a key
+// with "/".
+const (
+	pageA    = "https://video.example.org/p/abc123"
+	skClipA  = "8807970d6046f5f17e315c31eb29343685980bb2"
+	vkClipA  = "d1c44ab4826d075a18130ea6e1dc42811f874c8a"
+	idClipA  = "a71016d62482a5939f139a2e6119b74b34ee2998"
+	skClipB  = "d1ae0d4a65da7773fd800cb220678c55093d333d"
+	vkClipB  = "d5147cc1bf2fd645f81bace91c4996b3e1a57b2c"
+	idClipB  = "a71016d6248214a26415ee5f83954927482b2d92"
+	fphClipA = "2ad5da85401e566703921916238c70cdb596565bb1bdd246a018ea1a6265fd7c" // the same as TestHostFP's: site example.org
+	fphClipB = "37c7b2c6f5195bd9b0cb9a831f5959b2c27d716186032dfc6d8bedcd3e26fabf" // site example.net
+)
+
+// TestClipKeyVector is the source of truth for link-seeder's twin test of the
+// same name, as TestKeysVector is for the keys of a file.
+func TestClipKeyVector(t *testing.T) {
+	for _, v := range []struct {
+		plat, key             string
+		item                  int
+		size                  int64
+		validator, fmt        string
+		sk, vk, id, site, fph string
+	}{
+		{"example", "abc123", 0, 12582912, `"5f3a"`, "http-720p", skClipA, vkClipA, idClipA, "example.org", fphClipA},
+		{"example", "c1/42", 2, 734003, "Tue, 03 Nov 2026 10:00:00 GMT", "hd", skClipB, vkClipB, idClipB, "example.net", fphClipB},
+	} {
+		if got := ClipKey(v.plat, v.key, v.item); got != v.sk {
+			t.Errorf("ClipKey(%s, %s, %d) = %s, want %s", v.plat, v.key, v.item, got, v.sk)
+		}
+		if got := VersionKey(v.size, v.validator, v.fmt); got != v.vk {
+			t.Errorf("VersionKey(%d, %s, %s) = %s, want %s", v.size, v.validator, v.fmt, got, v.vk)
+		}
+		if got := ID(v.sk, v.vk); got != v.id || !Is(got) {
+			t.Errorf("ID = %s, want %s", got, v.id)
+		}
+		if got := HostFP(fpABC, v.site); got != v.fph {
+			t.Errorf("HostFP(fpABC, %s) = %s, want %s", v.site, got, v.fph)
+		}
+	}
+	if ClipKey("example", "abc123", 0) == SourceKey(pageA) {
+		t.Error("a clip and the address of its page share a source key")
+	}
+}
+
+func TestValidPlat(t *testing.T) {
+	for _, s := range []string{"example", "a", "0x", "a-b", strings.Repeat("a", 32)} {
+		if !ValidPlat(s) {
+			t.Errorf("ValidPlat(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "-a", "Example", "a_b", "a.b", "é", strings.Repeat("a", 33)} {
+		if ValidPlat(s) {
+			t.Errorf("ValidPlat(%q) = true", s)
+		}
+	}
+}
+
 // normalizeCases: input → output; an empty output means the input is already
 // normal and comes back as is.
 var normalizeCases = []struct{ name, in, want string }{

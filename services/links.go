@@ -316,7 +316,8 @@ func (s *Server) readLink(ctx context.Context, id string, hLog *log.Entry) (*lin
 // bans of id with fp and of sk with fph; with past, of every past version of
 // sk, refused as banned past maxLinkVersions (a new version of a banned
 // address stays closed); then
-// the stoplist on the name; then LINK_DENY_HOSTS on the host. One verdict is
+// the stoplist on the name and, for a clip, the description; then
+// LINK_DENY_HOSTS on the host. One verdict is
 // counted, none when the versions could not be listed.
 func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, past bool, hLog *log.Entry) (err error) {
 	outcome := linkAllowed
@@ -357,7 +358,7 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		}
 	}
 	if s.sl != nil {
-		if cr := s.sl.checkData([]string{d.Name}); cr.Found {
+		if cr := s.sl.checkData(stoplistTexts(d)); cr.Found {
 			outcome = linkStoplist
 			hLog.WithField("rule", ruleLabel(cr)).Warn("link found in stoplist")
 			return status.Errorf(codes.PermissionDenied, "found in stoplist id=%s", id)
@@ -370,6 +371,16 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		return refusal(codes.PermissionDenied, reasonHostDenied, msgHostDenied+" id="+id)
 	}
 	return nil
+}
+
+// stoplistTexts is what the stoplist reads of d: its name, and a clip's
+// description when it has one. A direct link has none, so its check stays on
+// the one-string path.
+func stoplistTexts(d *links.Descriptor) []string {
+	if d.Desc == "" {
+		return []string{d.Name}
+	}
+	return []string{d.Name, d.Desc}
 }
 
 // askLinks asks abuse-store about every one of hs alone, at once, for a call
