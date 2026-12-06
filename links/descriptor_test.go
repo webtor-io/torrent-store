@@ -277,8 +277,8 @@ func TestVerifyClip(t *testing.T) {
 		{"desc nul", "desc", func(d *Descriptor) { d.Desc = "a\x00b" }},
 		{"desc long", "desc", func(d *Descriptor) { d.Desc = strings.Repeat("я", 301) }},
 		{"desc not utf8", "desc", func(d *Descriptor) { d.Desc = "\xff" }},
-		{"desc bidi override", "desc", func(d *Descriptor) { d.Desc = "a‮b" }},
-		{"desc zero width", "desc", func(d *Descriptor) { d.Desc = "a​b" }},
+		{"desc bidi override", "desc", func(d *Descriptor) { d.Desc = "a\u202eb" }},
+		{"desc zero width", "desc", func(d *Descriptor) { d.Desc = "a\u200bb" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := clipA()
