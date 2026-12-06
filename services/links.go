@@ -358,7 +358,7 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		}
 	}
 	if s.sl != nil {
-		if cr := s.sl.checkData([]string{d.Name, d.Desc}); cr.Found {
+		if cr := s.sl.checkData(stoplistTexts(d)); cr.Found {
 			outcome = linkStoplist
 			hLog.WithField("rule", ruleLabel(cr)).Warn("link found in stoplist")
 			return status.Errorf(codes.PermissionDenied, "found in stoplist id=%s", id)
@@ -371,6 +371,16 @@ func (s *Server) gateLink(ctx context.Context, d *links.Descriptor, id string, p
 		return refusal(codes.PermissionDenied, reasonHostDenied, msgHostDenied+" id="+id)
 	}
 	return nil
+}
+
+// stoplistTexts is what the stoplist reads of d: its name, and a clip's
+// description when it has one. A direct link has none, so its check stays on
+// the one-string path.
+func stoplistTexts(d *links.Descriptor) []string {
+	if d.Desc == "" {
+		return []string{d.Name}
+	}
+	return []string{d.Name, d.Desc}
 }
 
 // askLinks asks abuse-store about every one of hs alone, at once, for a call

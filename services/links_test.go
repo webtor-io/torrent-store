@@ -185,6 +185,22 @@ func TestPullLink(t *testing.T) {
 	wantRefusal(t, err, codes.Internal, "")
 }
 
+// TestStoplistTexts: a direct link (no description) gives the stoplist its
+// name alone, so its check stays on the one-string path.
+func TestStoplistTexts(t *testing.T) {
+	for _, m := range []struct {
+		desc string
+		want []string
+	}{
+		{"", []string{"a.mp4"}},
+		{"a post", []string{"a.mp4", "a post"}},
+	} {
+		if got := stoplistTexts(&links.Descriptor{Name: "a.mp4", Desc: m.desc}); !slices.Equal(got, m.want) {
+			t.Errorf("desc %q: %q, want %q", m.desc, got, m.want)
+		}
+	}
+}
+
 func TestLinkGates(t *testing.T) {
 	refused := func(t *testing.T, id string, err error) {
 		t.Helper()
