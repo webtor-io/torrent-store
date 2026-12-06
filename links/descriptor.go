@@ -102,7 +102,8 @@ func (d *Descriptor) Host() string {
 	return u.Hostname()
 }
 
-// HostFP is the fph of the descriptor: its fp bound to the site of its source.
+// HostFP is the fph of the descriptor: its fp bound to the site of its origin
+// (src, or page for a clip).
 func (d *Descriptor) HostFP() string {
 	return HostFP(d.FP, Site(d.Host()))
 }
