@@ -250,7 +250,7 @@ func (s *Server) filesOfLink(ctx context.Context, id string) (*pb.FilesReply, er
 		Name:    d.Name,
 		Files:   []*pb.FileInfo{{Path: []string{d.Name}, Length: d.Size}},
 		Private: proto.Bool(false),
-		Link:    &pb.LinkInfo{Kind: d.K, Host: d.Host(), Fp: d.FP, Fph: d.HostFP(), Secure: d.Secure(), Strong: links.Strong(d.ETag)},
+		Link:    &pb.LinkInfo{Kind: d.K, Host: d.Host(), Fp: d.FP, Fph: d.HostFP(), Secure: d.Secure(), Strong: links.Strong(d.ETag), Desc: d.Desc},
 	}, nil
 }
 

@@ -1354,7 +1354,8 @@ func (x *LookupLinksReply) GetIds() []string {
 }
 
 // Set for a link ID only. fp and fph are 64 hex; secure: src is https;
-// strong: the descriptor's ETag is strong.
+// strong: the descriptor's ETag is strong; desc: the post's description
+// (a clip only, else empty).
 type LinkInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
@@ -1363,6 +1364,7 @@ type LinkInfo struct {
 	Fph           string                 `protobuf:"bytes,4,opt,name=fph,proto3" json:"fph,omitempty"`
 	Secure        bool                   `protobuf:"varint,5,opt,name=secure,proto3" json:"secure,omitempty"`
 	Strong        bool                   `protobuf:"varint,6,opt,name=strong,proto3" json:"strong,omitempty"`
+	Desc          string                 `protobuf:"bytes,7,opt,name=desc,proto3" json:"desc,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1437,6 +1439,13 @@ func (x *LinkInfo) GetStrong() bool {
 		return x.Strong
 	}
 	return false
+}
+
+func (x *LinkInfo) GetDesc() string {
+	if x != nil {
+		return x.Desc
+	}
+	return ""
 }
 
 var File_proto_torrent_store_proto protoreflect.FileDescriptor
@@ -1529,14 +1538,15 @@ const file_proto_torrent_store_proto_rawDesc = "" +
 	"\n" +
 	"source_key\x18\x01 \x01(\tR\tsourceKey\"$\n" +
 	"\x10LookupLinksReply\x12\x10\n" +
-	"\x03ids\x18\x01 \x03(\tR\x03ids\"\x84\x01\n" +
+	"\x03ids\x18\x01 \x03(\tR\x03ids\"\x98\x01\n" +
 	"\bLinkInfo\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04host\x18\x02 \x01(\tR\x04host\x12\x0e\n" +
 	"\x02fp\x18\x03 \x01(\tR\x02fp\x12\x10\n" +
 	"\x03fph\x18\x04 \x01(\tR\x03fph\x12\x16\n" +
 	"\x06secure\x18\x05 \x01(\bR\x06secure\x12\x16\n" +
-	"\x06strong\x18\x06 \x01(\bR\x06strong2\xa4\x04\n" +
+	"\x06strong\x18\x06 \x01(\bR\x06strong\x12\x12\n" +
+	"\x04desc\x18\a \x01(\tR\x04desc2\xa4\x04\n" +
 	"\fTorrentStore\x12\"\n" +
 	"\x04Push\x12\f.PushRequest\x1a\n" +
 	".PushReply\"\x00\x12\"\n" +
