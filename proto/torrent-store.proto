@@ -186,5 +186,6 @@ message PullLinkReply      { bytes descriptor = 1; }
 message LookupLinksRequest { string source_key = 1; }
 message LookupLinksReply   { repeated string ids = 1; }
 // Set for a link ID only. fp and fph are 64 hex; secure: src is https;
-// strong: the descriptor's ETag is strong.
-message LinkInfo { string kind = 1; string host = 2; string fp = 3; string fph = 4; bool secure = 5; bool strong = 6; }
+// strong: the descriptor's ETag is strong; desc: the post's description
+// (a clip only, else empty).
+message LinkInfo { string kind = 1; string host = 2; string fp = 3; string fph = 4; bool secure = 5; bool strong = 6; string desc = 7; }

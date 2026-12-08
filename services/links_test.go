@@ -755,10 +755,13 @@ func TestFilesOfLink(t *testing.T) {
 }
 
 // A clip is stored and gated as a direct link; its host, site and fph are its
-// page's, and the post pasted from another site of the platform is the same ID.
+// page's, its link info carries the post's description, and the post pasted
+// from another site of the platform is the same ID.
 func TestClipLink(t *testing.T) {
 	srv, tier, obj, a := linkServer(t)
-	id, raw, d := clipOf(t, "https://video.example.org/p/abc123", "abc123", etag1, fpF)
+	id, _, d := clipOf(t, "https://video.example.org/p/abc123", "abc123", etag1, fpF)
+	d.Desc = "a post\nline two"
+	raw := encode(t, d)
 	r, err := pushLink(srv, raw)
 	if err != nil || r.GetId() != id || r.GetOutcome() != "created" {
 		t.Fatalf("PushLink: %v, %v; want %s created", r, err, id)
@@ -771,7 +774,7 @@ func TestClipLink(t *testing.T) {
 		Name:    "Launch.mp4",
 		Files:   []*pb.FileInfo{{Path: []string{"Launch.mp4"}, Length: 12582912}},
 		Private: proto.Bool(false),
-		Link:    &pb.LinkInfo{Kind: "clip", Host: "video.example.org", Fp: fpF, Fph: fph, Secure: true, Strong: true},
+		Link:    &pb.LinkInfo{Kind: "clip", Host: "video.example.org", Fp: fpF, Fph: fph, Secure: true, Strong: true, Desc: "a post\nline two"},
 	}
 	if f, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: id}); err != nil || !proto.Equal(f, want) {
 		t.Fatalf("Files: %v, %v; want %v", f, err, want)
