@@ -89,11 +89,16 @@ func (s *Abuse) Link(ctx context.Context, h string, fp []byte) (bool, error) {
 // infohash we have never been told about.
 //
 // Cached by the fingerprint itself rather than by infoHash, so every re-upload
-// of one payload shares a single cache entry and a single lookup.
+// of one payload shares a single cache entry and a single lookup. That's why
+// the lookup doesn't end with the caller that started it: gatePayload lets a
+// torrent through on an error, and would for the others too.
 func (s *Abuse) CheckFingerprint(ctx context.Context, fp []byte) (bool, error) {
 	if len(fp) == 0 {
 		return false, nil
 	}
+	// Before the wait for a turn, so that a lookup out of time doesn't start.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), payloadCheckTimeout)
+	defer cancel()
 	return s.cache.Get("fp:"+hex.EncodeToString(fp), func() (bool, error) {
 		cl, err := s.cl.Get()
 		if err != nil {

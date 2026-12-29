@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/anacrolix/torrent/metainfo"
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -92,8 +93,8 @@ const (
 	// screened: Files serves any manifest stamped with the current
 	// version without screening it again, so a code-only change would
 	// otherwise never reach torrents whose manifest is already cached.
-	// v3: the mask layer.
-	stoplistInputRev = "input-v3\x00"
+	// v3: the mask layer. v4: the names in a v2 file tree.
+	stoplistInputRev = "input-v4\x00"
 )
 
 var (
@@ -222,6 +223,14 @@ func newStoplistFromYaml(raw []byte) (*Stoplist, error) {
 	delete(sections, stoplistExceptKey)
 	delete(sections, stoplistMaskKey)
 
+	for k, items := range sections {
+		for n, item := range items {
+			// The library matches everything with such an item.
+			if len(sl.ParseLine(item)) == 0 {
+				return nil, errors.Errorf("stoplist section %q item %d is empty, or a /regex/ or {reference} with no end", k, n)
+			}
+		}
+	}
 	ch, err := sl.NewRule(sections)
 	if err != nil {
 		return nil, err
@@ -262,6 +271,7 @@ func newStoplistFromYaml(raw []byte) (*Stoplist, error) {
 	if err != nil {
 		// Prefilter failure is non-fatal — the slow path still
 		// works correctly, we just don't get the speedup.
+		log.WithError(err).Warn("stoplist prefilter is off, large torrents take many times longer to check")
 		pf = nil
 	}
 	s.pf = pf
@@ -306,11 +316,28 @@ func compileRegexes(key string, items []string, groups int) ([]regexRule, error)
 // that let two age composites through in October 2026.
 // An empty path.utf-8 decodes as a non-nil empty slice, so Files then lists
 // the legacy path; screening both covers that too.
+//
+// A hybrid torrent names its files twice, and Files lists the v2 file tree.
+// The names there that files doesn't have are screened too. Nothing makes the
+// two agree.
 func (s *Stoplist) getData(pt *parsedTorrent) (data []string, n int) {
 	mi, i := pt.mi, &pt.info
 	data = appendBoth(data, i.Name, i.NameUtf8)
 	for _, file := range i.Files {
 		data = appendBoth(data, strings.Join(file.Path, " "), strings.Join(file.PathUtf8, " "))
+	}
+	if i.FileTree.IsDir() {
+		seen := make(map[string]struct{}, len(data))
+		for _, d := range data {
+			seen[d] = struct{}{}
+		}
+		i.FileTree.Walk(nil, func(path []string, ft *metainfo.FileTree) {
+			if d := strings.Join(path, " "); !ft.IsDir() {
+				if _, ok := seen[d]; !ok {
+					data = append(data, d)
+				}
+			}
+		})
 	}
 	n = len(data)
 	// Comment + creator — CSAM-distribution torrents often have

@@ -42,7 +42,8 @@ type Store struct {
 	pullm        *lazymap.LazyMap[[]byte]
 	pushm        *lazymap.LazyMap[bool]
 	touchm       *lazymap.LazyMap[bool]
-	derivedm     *lazymap.LazyMap[[]byte]
+	manifestm    *lazymap.LazyMap[[]byte]
+	fingerprintm *lazymap.LazyMap[[]byte]
 	providers    []StoreProvider
 	revProviders []StoreProvider
 	ratem        *lazymap.LazyMap[*atomic.Int64]
@@ -74,7 +75,13 @@ func NewStoreOf(kind string, providers []StoreProvider) *Store {
 	pullm := lazymap.New[[]byte](cfg)
 	pushm := lazymap.New[bool](cfg)
 	touchm := lazymap.New[bool](cfg)
-	derivedm := lazymap.New[[]byte](cfg)
+	manifestm := lazymap.New[[]byte](cfg)
+	// A stuck lookup keeps its slot. These are for the ones that aren't.
+	fingerprintm := lazymap.New[[]byte](&lazymap.Config{
+		Concurrency: 100,
+		Expire:      5 * time.Minute,
+		StoreErrors: false,
+	})
 	ratem := lazymap.New[*atomic.Int64](rateCfg)
 	var revProviders []StoreProvider
 	for _, p := range providers {
@@ -87,7 +94,8 @@ func NewStoreOf(kind string, providers []StoreProvider) *Store {
 		pullm:        pullm,
 		pushm:        pushm,
 		touchm:       touchm,
-		derivedm:     derivedm,
+		manifestm:    manifestm,
+		fingerprintm: fingerprintm,
 		ratem:        ratem,
 		providers:    providers,
 		revProviders: revProviders,
@@ -168,6 +176,15 @@ func (s *Store) pull(ctx context.Context, h string, start int) (torrent []byte, 
 		log.WithField("infohash", h).Warn("get rate limit")
 		return nil, ErrNotFound
 	}
+	torrent, err = s.pullTiers(ctx, h, start)
+	if err != nil && errors.Is(err, ErrNotFound) {
+		s.incRate(h)
+	}
+	return
+}
+
+// pullTiers is pull without the miss limit.
+func (s *Store) pullTiers(ctx context.Context, h string, start int) (torrent []byte, err error) {
 	for i := start; i < len(s.providers); i++ {
 		t := time.Now()
 		torrent, err = s.providers[i].Pull(ctx, h)
@@ -188,9 +205,6 @@ func (s *Store) pull(ctx context.Context, h string, start int) (torrent []byte, 
 			}
 		}
 		break
-	}
-	if err != nil && errors.Is(err, ErrNotFound) {
-		s.incRate(h)
 	}
 	return
 }
@@ -264,63 +278,8 @@ func (s *Store) pushDerived(ctx context.Context, kind DerivedKind, h string, blo
 	}
 }
 
-// getOrBuildDerived returns the cached blob of the kind, building it via
-// build() from the stored .torrent on a miss and persisting it across tiers.
-// The whole get-or-build is singleflighted per (kind, infoHash) so a cold
-// burst on the same torrent triggers at most one Pull+parse. Derived blobs
-// are immutable per infoHash for a given build; valid() lets a caller reject
-// a blob produced by an older build (see ManifestIf).
-//
-// persistAsync moves the tier writes off the request path, with
-// context.WithoutCancel so a client disconnecting mid-request does not abort
-// a write that is no longer on its behalf. The caller does not need the write
-// to answer — the value is already in hand and the in-process map holds it —
-// and a lost write only costs a re-derive later, which is what a failed write
-// already costs.
-func (s *Store) getOrBuildDerived(ctx context.Context, kind DerivedKind, h string, valid func(blob []byte) bool, build func(torrent []byte) ([]byte, error), persistAsync bool) ([]byte, error) {
-	return s.derivedm.Get(string(kind)+":"+h, func() ([]byte, error) {
-		blob, err := s.pullDerived(ctx, kind, h, 0)
-		result := manifestBuilt
-		if err == nil {
-			if valid == nil || valid(blob) {
-				observeManifest(kind, manifestHit)
-				return blob, nil
-			}
-			log.WithField("infohash", h).Info(string(kind) + " cached blob rejected, rebuilding")
-			result = manifestRebuilt
-		} else if !errors.Is(err, ErrNotFound) {
-			return nil, err
-		}
-		observeManifest(kind, result)
-		torrent, err := s.Pull(ctx, h)
-		if err != nil {
-			return nil, err
-		}
-		blob, err = build(torrent)
-		if err != nil {
-			return nil, err
-		}
-		if persistAsync {
-			go s.pushDerived(context.WithoutCancel(ctx), kind, h, blob)
-		} else {
-			s.pushDerived(ctx, kind, h, blob)
-		}
-		return blob, nil
-	})
-}
-
-// observeManifest records the cache result for manifest lookups only —
-// fingerprints share the derived path but have no rebuild case worth a
-// series, and mixing kinds would make the ratio meaningless.
-func observeManifest(kind DerivedKind, result string) {
-	if kind == DerivedManifest {
-		manifestTotal.WithLabelValues(result).Inc()
-	}
-}
-
-// Manifest returns the cached file manifest for h. Persisted synchronously —
-// moving it off the request path is a measurable behaviour change for Files
-// and gets decided on its own numbers, not inherited from fingerprints.
+// Manifest returns the cached file manifest for h, building it via build()
+// from the stored .torrent on a miss.
 func (s *Store) Manifest(ctx context.Context, h string, build func(torrent []byte) ([]byte, error)) ([]byte, error) {
 	return s.ManifestIf(ctx, h, nil, build)
 }
@@ -330,9 +289,42 @@ func (s *Store) Manifest(ctx context.Context, h string, build func(torrent []byt
 // back under the same key. Files stamps manifests with the stoplist version
 // and rejects other stamps — a manifest cached before a rule was added kept
 // being served after it, 7 of the top-25 stoplisted hashes on 2026-09-19.
+//
+// The whole get-or-build is singleflighted per infoHash so a cold burst on
+// the same torrent triggers at most one Pull+parse. Persisted synchronously —
+// moving it off the request path is a measurable behaviour change for Files
+// and gets decided on its own numbers, not inherited from fingerprints.
 func (s *Store) ManifestIf(ctx context.Context, h string, valid func(blob []byte) bool, build func(torrent []byte) ([]byte, error)) ([]byte, error) {
-	return s.getOrBuildDerived(ctx, DerivedManifest, h, valid, build, false)
+	return s.manifestm.Get(h, func() ([]byte, error) {
+		blob, err := s.pullDerived(ctx, DerivedManifest, h, 0)
+		result := manifestBuilt
+		if err == nil {
+			if valid == nil || valid(blob) {
+				manifestTotal.WithLabelValues(manifestHit).Inc()
+				return blob, nil
+			}
+			log.WithField("infohash", h).Info("manifest cached blob rejected, rebuilding")
+			result = manifestRebuilt
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		manifestTotal.WithLabelValues(result).Inc()
+		torrent, err := s.Pull(ctx, h)
+		if err != nil {
+			return nil, err
+		}
+		blob, err = build(torrent)
+		if err != nil {
+			return nil, err
+		}
+		s.pushDerived(ctx, DerivedManifest, h, blob)
+		return blob, nil
+	})
 }
+
+// fingerprintTimeout is what one lookup of a fingerprint takes at most, with
+// the wait for its turn.
+const fingerprintTimeout = 30 * time.Second
 
 // Fingerprint returns the cached content fingerprints for h.
 //
@@ -340,15 +332,32 @@ func (s *Store) ManifestIf(ctx context.Context, h string, valid func(blob []byte
 // .torrent, whose piece table dominates its size, so a cache hit avoids both
 // pulling those bytes and parsing them. Persisted asynchronously — the S3
 // write alone costs ~50ms at the median, two orders more than the Redis one.
+//
+// Callers share the work, and Files lists a torrent it got no fingerprint of.
+// So it doesn't run on the context of the first caller, nor join a Pull that
+// does: that one going away would lift the check for the others. It may
+// outlast ctx: a caller that can't wait stops waiting itself, as gatePayload
+// does. A miss doesn't count towards the limit that Pull and Touch keep, which
+// would hide the torrent from them after a Push.
 func (s *Store) Fingerprint(ctx context.Context, h string, build func(torrent []byte) ([]byte, error)) ([]byte, error) {
-	return s.getOrBuildDerived(ctx, DerivedFingerprint, h, nil, build, true)
-}
-
-// CachedFingerprint returns an already-derived fingerprint, or ErrNotFound.
-// It reads the cache tiers only — it never pulls or parses a .torrent — so it
-// is safe on a request that would otherwise be a single cache read.
-func (s *Store) CachedFingerprint(ctx context.Context, h string) ([]byte, error) {
-	return s.pullDerived(ctx, DerivedFingerprint, h, 0)
+	shared := context.WithoutCancel(ctx)
+	work, cancel := context.WithTimeout(shared, fingerprintTimeout)
+	defer cancel()
+	return s.fingerprintm.Get(h, func() ([]byte, error) {
+		blob, err := s.pullDerived(work, DerivedFingerprint, h, 0)
+		if !errors.Is(err, ErrNotFound) {
+			return blob, err
+		}
+		torrent, err := s.pullTiers(work, h, 0)
+		if err != nil {
+			return nil, err
+		}
+		if blob, err = build(torrent); err != nil {
+			return nil, err
+		}
+		go s.pushDerived(shared, DerivedFingerprint, h, blob)
+		return blob, nil
+	})
 }
 
 // CacheFingerprint makes sure an already-derived fingerprint is cached,

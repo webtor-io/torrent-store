@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/urfave/cli"
@@ -26,9 +27,17 @@ type fakeAbuseStore struct {
 	err    error
 	seen   []*as.CheckRequest
 	bad    int
+	slow   chan struct{} // when set, a Check waits for it, or for its caller to leave
 }
 
-func (f *fakeAbuseStore) Check(_ context.Context, in *as.CheckRequest, _ ...grpc.CallOption) (*as.CheckReply, error) {
+func (f *fakeAbuseStore) Check(ctx context.Context, in *as.CheckRequest, _ ...grpc.CallOption) (*as.CheckReply, error) {
+	if f.slow != nil {
+		select {
+		case <-f.slow:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seen = append(f.seen, in)
@@ -54,6 +63,34 @@ func abuseOver(f *fakeAbuseStore, linkExpire time.Duration) *Abuse {
 	ac := &AbuseClient{}
 	ac.once.Do(func() { ac.cl = f })
 	return newAbuse(ac, linkExpire)
+}
+
+// The verdict on a payload is shared by all its re-uploads. The caller that
+// asked for it goes away, and the one that joined it still gets it.
+func TestPayloadVerdictOutlivesTheFirstCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fp := bytes.Repeat([]byte{1}, 32)
+		f := &fakeAbuseStore{banned: map[string]bool{hex.EncodeToString(fp): true}, slow: make(chan struct{})}
+		a := abuseOver(f, time.Second)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { _, _ = a.CheckFingerprint(ctx, fp) }()
+		synctest.Wait()
+		res := make(chan error, 1)
+		go func() {
+			banned, err := a.CheckFingerprint(context.Background(), fp)
+			if err == nil && !banned {
+				err = errors.New("not banned")
+			}
+			res <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(f.slow)
+		if err := <-res; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // A link verdict asks abuse-store about both arms at once, with the digest as

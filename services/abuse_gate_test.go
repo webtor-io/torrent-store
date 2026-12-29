@@ -58,9 +58,9 @@ func TestAbuseGateMatrix(t *testing.T) {
 		srv, h, raw := serverWithTorrent(t, a)
 		a.byDigest[digestOf(t, raw)] = true
 
-		// Pull and Push hold the torrent bytes, so both refuse outright. The
-		// cold/warm behaviour of Files is pinned separately by
-		// TestPayloadBlockedUnderAnotherInfohash.
+		if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("Files: code = %v, want PermissionDenied", status.Code(err))
+		}
 		if _, err := srv.Pull(context.Background(), &pb.PullRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("Pull: code = %v, want PermissionDenied", status.Code(err))
 		}
