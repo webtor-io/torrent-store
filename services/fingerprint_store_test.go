@@ -5,12 +5,17 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
+	log "github.com/sirupsen/logrus"
 	pb "github.com/webtor-io/torrent-store/proto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -211,7 +216,7 @@ func TestFingerprintDigestRejectsUnusable(t *testing.T) {
 
 // fakeAbuse is a scripted blocking oracle.
 type fakeAbuse struct {
-	mu        sync.Mutex // Link is called from several goroutines
+	mu        sync.Mutex // both checks are called from several goroutines
 	byHash    map[string]bool
 	byDigest  map[string]bool
 	err       error
@@ -239,6 +244,8 @@ func (f *fakeAbuse) Link(_ context.Context, h string, fp []byte) (bool, error) {
 func (f *fakeAbuse) Get(_ context.Context, h string) (bool, error) { return f.byHash[h], nil }
 
 func (f *fakeAbuse) CheckFingerprint(_ context.Context, fp []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.fpQueries++
 	if f.err != nil {
 		return false, f.err
@@ -283,24 +290,16 @@ func TestPayloadBlockedUnderAnotherInfohash(t *testing.T) {
 	srv, h, raw := serverWithTorrent(t, a)
 	a.byDigest[digestOf(t, raw)] = true
 
-	// Pull and Push hold the torrent bytes, so they block on the first call.
-	// Files answers from the cached manifest and refuses to fetch a torrent
-	// just to fingerprint it, so it blocks only once the fingerprint is warm —
-	// the first call goes through and warms it in the background.
-	if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); err != nil {
-		t.Fatalf("Files: first call should pass while the fingerprint is cold, got %v", err)
-	}
-	// Pull derives it from the bytes it already holds; that is what warms
-	// the cache Files then reads.
-	if _, err := srv.Pull(context.Background(), &pb.PullRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("Pull: code = %v, want PermissionDenied", status.Code(err))
-	}
-	waitFor(t, func() bool {
-		_, err := srv.s.CachedFingerprint(context.Background(), h)
-		return err == nil
-	}, "Pull did not persist the fingerprint")
-	if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("Files: code = %v (err %v), want PermissionDenied once warm", status.Code(err), err)
+	// The first call for this torrent, with no fingerprint cached. The
+	// second one finds it cached.
+	for range 2 {
+		if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("Files: code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		waitFor(t, func() bool {
+			_, err := srv.s.pullDerived(context.Background(), DerivedFingerprint, h, 0)
+			return err == nil
+		}, "Files did not persist the fingerprint")
 	}
 	if _, err := srv.Pull(context.Background(), &pb.PullRequest{InfoHash: h}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("Pull: code = %v (err %v), want PermissionDenied", status.Code(err), err)
@@ -338,6 +337,256 @@ func TestPayloadLookupFailureIsNotFatal(t *testing.T) {
 	srv, h, _ := serverWithTorrent(t, a)
 	if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); err != nil {
 		t.Fatalf("a failing payload lookup blocked the request: %v", err)
+	}
+}
+
+// slowStorage is storage whose slow reads wait to be released.
+type slowStorage struct {
+	*fakeProvider
+	slow    func(what, h string) bool // what is a DerivedKind, or "torrent"
+	deaf    bool                      // doesn't give up with its caller: Redis doesn't, S3 does
+	asked   chan string
+	release chan struct{}
+}
+
+func (p *slowStorage) wait(ctx context.Context, what, h string) error {
+	if !p.slow(what, h) {
+		return nil
+	}
+	p.asked <- h
+	done := ctx.Done()
+	if p.deaf {
+		done = nil
+	}
+	select {
+	case <-p.release:
+		return nil
+	case <-done:
+		return ctx.Err()
+	}
+}
+
+func (p *slowStorage) Pull(ctx context.Context, h string) ([]byte, error) {
+	if err := p.wait(ctx, "torrent", h); err != nil {
+		return nil, err
+	}
+	return p.fakeProvider.Pull(ctx, h)
+}
+
+func (p *slowStorage) PullDerived(ctx context.Context, kind DerivedKind, h string) ([]byte, error) {
+	if err := p.wait(ctx, string(kind), h); err != nil {
+		return nil, err
+	}
+	return p.fakeProvider.PullDerived(ctx, kind, h)
+}
+
+func (p *slowStorage) PushDerived(ctx context.Context, kind DerivedKind, h string, blob []byte) (bool, error) {
+	if kind == DerivedFingerprint {
+		time.Sleep(time.Millisecond) // long enough for a caller to leave
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	return p.fakeProvider.PushDerived(ctx, kind, h, blob)
+}
+
+func serverWithSlowStorage(t *testing.T, a abuseChecker, slow func(what, h string) bool) (*Server, *slowStorage, string, []byte) {
+	t.Helper()
+	fast, h, raw := serverWithTorrent(t, a)
+	p := &slowStorage{
+		fakeProvider: fast.s.providers[0].(meteredProvider).StoreProvider.(*fakeProvider),
+		slow:         slow,
+		asked:        make(chan string, 1000),
+		release:      make(chan struct{}),
+	}
+	srv := NewServer(NewStore([]StoreProvider{p}), nil, nil, nil)
+	srv.a = a
+	return srv, p, h, raw
+}
+
+func files(ctx context.Context, srv *Server, h string) chan error {
+	res := make(chan error, 1)
+	go func() {
+		_, err := srv.Files(ctx, &pb.FilesRequest{InfoHash: h})
+		res <- err
+	}()
+	return res
+}
+
+// The lookup is shared. The caller it started for goes away, and the one that
+// joined it is still refused.
+func TestPayloadCheckOutlivesTheFirstCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &fakeAbuse{byHash: map[string]bool{}, byDigest: map[string]bool{}}
+		srv, p, h, raw := serverWithSlowStorage(t, a, func(what, _ string) bool { return what == string(DerivedFingerprint) })
+		a.byDigest[digestOf(t, raw)] = true
+
+		ctx, cancel := context.WithCancel(context.Background())
+		first := files(ctx, srv, h)
+		<-p.asked
+		second := files(context.Background(), srv, h)
+		synctest.Wait() // the second one has joined
+		cancel()
+		synctest.Wait()
+		close(p.release)
+		<-first
+		if err := <-second; status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("Files: code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		time.Sleep(time.Second)
+		if _, err := p.fakeProvider.PullDerived(context.Background(), DerivedFingerprint, h); err != nil {
+			t.Fatalf("the fingerprint is not saved: %v", err)
+		}
+	})
+}
+
+// So does a Pull that runs at the same time: its caller goes away, and the
+// fingerprint is still there to check.
+func TestFingerprintDoesNotJoinPull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, p, h, _ := serverWithSlowStorage(t, nil, func(what, _ string) bool { return what == "torrent" })
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { _, _ = srv.s.Pull(ctx, h) }()
+		<-p.asked
+		res := make(chan error, 1)
+		go func() {
+			_, err := srv.s.Fingerprint(context.Background(), h, buildFingerprint)
+			res <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(p.release)
+		if err := <-res; err != nil {
+			t.Fatalf("Fingerprint: %v", err)
+		}
+		time.Sleep(time.Second) // it is saved in the background
+	})
+}
+
+// Files answers without the check when storage is stuck, even if that doesn't
+// give up with its caller. Other torrents don't wait for it: their manifests
+// are served, and their payloads checked.
+func TestPayloadCheckIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &fakeAbuse{byHash: map[string]bool{}, byDigest: map[string]bool{}}
+		var h string
+		srv, p, blocked, raw := serverWithSlowStorage(t, a, func(what, asked string) bool {
+			return what == string(DerivedFingerprint) && asked != h
+		})
+		h = blocked
+		a.byDigest[digestOf(t, raw)] = true
+		p.deaf = true
+		const stuck = "stuck"
+		p.torrents[stuck] = raw
+
+		start := time.Now()
+		res := files(context.Background(), srv, stuck)
+		var others sync.WaitGroup
+		for i := range 40 { // more than a lazymap runs at once
+			others.Go(func() { _, _ = srv.s.Fingerprint(context.Background(), strconv.Itoa(i), buildFingerprint) })
+		}
+		synctest.Wait()
+		if err := <-files(context.Background(), srv, h); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("Files of a blocked payload: code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("a torrent waited %v for the fingerprints of others", d)
+		}
+		if err := <-res; err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		if d := time.Since(start); d > payloadCheckTimeout {
+			t.Fatalf("Files took %v", d)
+		}
+		close(p.release)
+		others.Wait()
+		time.Sleep(time.Second) // what Files left behind ends too
+	})
+}
+
+// Nor does it wait for abuse-store when that is stuck, or for its turn to ask.
+func TestPayloadVerdictIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, h, _ := serverWithTorrent(t, abuseOver(&fakeAbuseStore{slow: make(chan struct{})}, time.Minute))
+		p := srv.s.providers[0].(meteredProvider).StoreProvider.(*fakeProvider)
+		start := time.Now()
+		var calls sync.WaitGroup
+		for i := range 40 { // more than a lazymap runs at once
+			h := h + strconv.Itoa(i)
+			_, _ = p.PushDerived(context.Background(), DerivedFingerprint, h, fmt.Appendf(nil, "%064x\t1", i))
+			calls.Go(func() {
+				if err := srv.gatePayload(context.Background(), h, nil, log.NewEntry(log.StandardLogger()), time.Now()); err != nil {
+					t.Errorf("gatePayload: %v", err)
+				}
+			})
+		}
+		calls.Wait()
+		if d := time.Since(start); d > payloadCheckTimeout {
+			t.Fatalf("the last call took %v", d)
+		}
+		time.Sleep(time.Second) // the lookups are over too, or the test panics
+	})
+}
+
+// A read that hangs lifts the check for the calls that wait for it, not for
+// the ones after them.
+func TestPayloadCheckAfterAHungRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &fakeAbuse{byHash: map[string]bool{}, byDigest: map[string]bool{}}
+		var reads atomic.Int32
+		srv, p, h, raw := serverWithSlowStorage(t, a, func(what, _ string) bool {
+			return what == string(DerivedFingerprint) && reads.Add(1) == 1
+		})
+		a.byDigest[digestOf(t, raw)] = true
+		p.deaf = true
+		if err := <-files(context.Background(), srv, h); err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		if err := <-files(context.Background(), srv, h); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("Files: code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		close(p.release)
+		time.Sleep(time.Second)
+	})
+}
+
+// A lookup that waited out its time in the queue doesn't start.
+func TestFingerprintLookupsDoNotPileUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, _, _, _ := serverWithSlowStorage(t, nil, func(string, string) bool { return true })
+		start := time.Now()
+		var stuck sync.WaitGroup
+		for i := range 300 { // more than run at once
+			stuck.Go(func() { _, _ = srv.s.Fingerprint(context.Background(), strconv.Itoa(i), buildFingerprint) })
+		}
+		stuck.Wait()
+		if d := time.Since(start); d > fingerprintTimeout {
+			t.Fatalf("the last lookup ended after %v", d)
+		}
+	})
+}
+
+// A torrent with no fingerprint to get still has its files listed. It being
+// gone from storage is not held against it once it's back.
+func TestPayloadNoFingerprintIsNotFatal(t *testing.T) {
+	a := &fakeAbuse{byHash: map[string]bool{}, byDigest: map[string]bool{}}
+	srv, h, raw := serverWithTorrent(t, a)
+	p := srv.s.providers[0].(meteredProvider).StoreProvider.(*fakeProvider)
+	if _, err := srv.manifest(context.Background(), h, log.NewEntry(log.StandardLogger()), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	delete(p.torrents, h)
+	for range 12 { // more than the miss limit
+		if _, err := srv.Files(context.Background(), &pb.FilesRequest{InfoHash: h}); err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+	}
+	if _, err := srv.s.Push(context.Background(), h, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.s.Touch(context.Background(), h); err != nil {
+		t.Fatalf("Touch: %v", err)
 	}
 }
 

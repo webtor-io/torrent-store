@@ -23,7 +23,7 @@ const (
 	outcomeError    = "error"
 )
 
-// Manifest cache results, see getOrBuildDerived.
+// Manifest cache results, see ManifestIf.
 const (
 	manifestHit     = "hit"     // a tier held a manifest and the caller accepted it
 	manifestBuilt   = "built"   // no tier held one; built from the .torrent
