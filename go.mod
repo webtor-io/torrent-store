@@ -81,3 +81,5 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 	mellium.im/sasl v0.3.2 // indirect
 )
+
+replace github.com/anacrolix/torrent => github.com/webtor-io/torrent v0.0.0-20261229075653-73830326dcdc
