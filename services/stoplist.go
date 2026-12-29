@@ -223,6 +223,14 @@ func newStoplistFromYaml(raw []byte) (*Stoplist, error) {
 	delete(sections, stoplistExceptKey)
 	delete(sections, stoplistMaskKey)
 
+	for k, items := range sections {
+		for n, item := range items {
+			// The library matches everything with such an item.
+			if len(sl.ParseLine(item)) == 0 {
+				return nil, errors.Errorf("stoplist section %q item %d is empty, or a /regex/ or {reference} with no end", k, n)
+			}
+		}
+	}
 	ch, err := sl.NewRule(sections)
 	if err != nil {
 		return nil, err
@@ -263,6 +271,7 @@ func newStoplistFromYaml(raw []byte) (*Stoplist, error) {
 	if err != nil {
 		// Prefilter failure is non-fatal — the slow path still
 		// works correctly, we just don't get the speedup.
+		log.WithError(err).Warn("stoplist prefilter is off, large torrents take many times longer to check")
 		pf = nil
 	}
 	s.pf = pf
